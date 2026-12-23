@@ -1,0 +1,72 @@
+import AppKit
+
+/// Notices system UI that misbehaves under an overlay window. As protection
+/// against click-jacking, macOS ignores clicks on permission dialogs and hides
+/// App Store install buttons while another window covers them, and an overlay
+/// gets in the way of picking a window to screenshot.
+final class SystemUIWatcher {
+    /// Main thread. True while the shade should stop using a window.
+    var onChange: (Bool) -> Void = { _ in }
+    private(set) var needsClearScreen = false
+    private var timer: DispatchSourceTimer?
+    private var locked = false
+    private let queue = DispatchQueue(label: "inkglow.watch", qos: .utility)
+
+    static let owners: Set<String> = [
+        "SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWarn",
+        "coreautha", "LocalAuthenticationRemoteService", "screencapture", "Screenshot",
+    ]
+
+    init() {
+        let center = DistributedNotificationCenter.default()
+        for (name, value) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                self?.locked = value
+                self?.check()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.check() }
+    }
+
+    func setRunning(_ run: Bool) {
+        guard run != (timer != nil) else { return }
+        timer?.cancel()
+        timer = nil
+        guard run else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: 0.5, leeway: .milliseconds(100))
+        t.setEventHandler { [weak self] in self?.check() }
+        t.resume()
+        timer = t
+    }
+
+    private func check() {
+        queue.async { [weak self] in
+            let dialog = Self.dialogVisible(CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+                as? [[String: Any]] ?? [], screen: CGDisplayBounds(CGMainDisplayID()).size)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let store = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.AppStore"
+                let now = dialog || store || self.locked
+                guard now != self.needsClearScreen else { return }
+                self.needsClearScreen = now
+                self.onChange(now)
+            }
+        }
+    }
+
+    static func dialogVisible(_ windows: [[String: Any]], screen: CGSize) -> Bool {
+        windows.contains { w in
+            guard let owner = w[kCGWindowOwnerName as String] as? String, owners.contains(owner),
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = w[kCGWindowBounds as String] as? [String: Any],
+                  let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double
+            else { return false }
+            // The screenshot helper can leave an idle full-screen window behind for weeks.
+            if owner == "Screenshot", width >= screen.width, height >= screen.height { return false }
+            return width > 60 && height > 40
+        }
+    }
+}
