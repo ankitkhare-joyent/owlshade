@@ -31,7 +31,7 @@ for part in ${PARTS:-stills demo install}; do PART=$part "$OUT/demo" --ui-test "
 wait
 for part in ${PARTS:-stills demo install}; do [ -f "$OUT/$part.done" ] || { echo "$part failed"; exit 1; }; done
 
-# The README shows WebP, which plays by itself there; the videos are linked.
+# The README shows WebP, which plays by itself there; GitHub only offers the videos as downloads.
 [ -z "${STEP:-}" ] || exit 0
 command -v img2webp >/dev/null || { echo "img2webp is missing: brew install webp"; exit 1; }
 for name in compare panel chalkboard pictures; do

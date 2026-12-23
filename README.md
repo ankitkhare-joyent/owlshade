@@ -12,7 +12,7 @@
 
 <img src="docs/demo.webp" width="800" alt="A bright web page is darkened with Owlshade's slider while its text stays readable, then warmed, drawn in chalk and scrolled">
 
-<sub><a href="docs/demo.mp4">Watch as a video</a>, with pause and full screen</sub>
+<sub><a href="docs/demo.mp4?raw=true">Download as a video</a> to pause or watch it full screen</sub>
 
 </div>
 
@@ -31,7 +31,7 @@ Owlshade lives in the menu bar at the top of the screen: click the owl to change
 
 <img src="docs/install.webp" width="800" alt="The installation steps above, one after another">
 
-<a href="docs/install.mp4">Watch as a video</a>. This is an illustration: the windows on your Mac may look a little different.
+<a href="docs/install.mp4?raw=true">Download as a video</a>. This is an illustration: the windows on your Mac may look a little different.
 
 </details>
 
