@@ -22,6 +22,10 @@ app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
 app.delegate = delegate
 if let folder = UITest.folder {
+    #if DEMO // pictures and videos for the README; see scripts/demo.sh
+    DispatchQueue.main.async { Task { @MainActor in await Demo(delegate, folder: folder).run() } }
+    #else
     DispatchQueue.main.async { Task { @MainActor in await UITest(delegate, folder: folder).run() } }
+    #endif
 }
 app.run()

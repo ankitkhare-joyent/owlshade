@@ -8,16 +8,32 @@
 
 <a href="https://github.com/ankitkhare-joyent/owlshade/releases/latest/download/Owlshade.dmg"><img src="docs/download.svg" width="320" alt="Download for Mac"></a>
 
+<br>
+
+<img src="docs/demo.webp" width="800" alt="A bright web page is darkened with Owlshade's slider while its text stays readable, then warmed, drawn in chalk and scrolled">
+
+<sub><a href="docs/demo.mp4">Watch as a video</a>, with pause and full screen</sub>
+
 </div>
 
 ## Install
 
 1. **Download** with the button above and open the file. Drag the owl onto **Applications**.
 2. **Open Owlshade** from Applications. The first time, your Mac says it wasn't opened. Click **Done**.
-3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. After that it opens normally.
+3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. Confirm with your password or Touch ID if asked. After that it opens normally.
 4. The Owlshade panel opens. Click **Allow…** so it can brighten text, turn on Owlshade in the list, then click **Relaunch**.
 
 Owlshade lives in the menu bar at the top of the screen: click the owl to change anything. Too dark? Press **Control + Option + Command + 0**.
+
+<details>
+<summary><b>Watch the installation</b> (30 seconds)</summary>
+<br>
+
+<img src="docs/install.webp" width="800" alt="The installation steps above, one after another">
+
+<a href="docs/install.mp4">Watch as a video</a>. This is an illustration: the windows on your Mac may look a little different.
+
+</details>
 
 <details>
 <summary>Why does my Mac show a warning?</summary>
@@ -28,7 +44,21 @@ To update, download it again, replace the old copy and click Open Anyway once mo
 
 </details>
 
----
+## What it looks like
+
+**The same page, equally dark.** An ordinary dimmer on the left, Owlshade on the right:
+
+<img src="docs/compare.webp" alt="The same web page twice: with an ordinary dimmer its text is almost invisible, with Owlshade it is easy to read">
+
+| Pictures brought back | Chalkboard |
+| --- | --- |
+| <img src="docs/pictures.webp" alt="A dark page with bright text and a softly lit photo of an owl"> | <img src="docs/chalkboard.webp" alt="The same page drawn in chalk on a blackboard"> |
+
+**Everything is in one panel**, under the owl in the menu bar. Here, with the Reading preset:
+
+<img src="docs/panel.webp" alt="Owlshade's panel, with sliders for darkness, warmth and screen brightness, presets, and switches for text, borders and pictures">
+
+## What it does
 
 Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Owlshade tells backgrounds, pictures and text apart and gives each its own brightness: at 100% darkness the screen is nearly black, and only what you choose to brighten stands out.
 
@@ -134,6 +164,8 @@ This also runs the real app off-screen, clicking its real controls and scrolling
 
 `scripts/release.sh` builds `dist/Owlshade.dmg`, the file behind the download button.
 
+`scripts/demo.sh` makes the pictures and videos on this page. It runs a web page through the real shader, with the real panel on top, on a made-up desktop that is never shown on a screen.
+
 To redraw the app icon after changing `scripts/icon.swift`, run `scripts/icon.sh`.
 
 ```bash
@@ -156,6 +188,8 @@ Several features were inspired by other apps. No code was copied from them.
 - [MonitorControl](https://github.com/MonitorControl/MonitorControl): monitor brightness, contrast and volume, and displays that follow the built-in one.
 - [Dimly](https://github.com/Punshnut/macos-dimly): saved profiles, warmth and the sunset schedule.
 - [QuickShade](https://apps.apple.com/us/app/quickshade/id931571202?mt=12): the original idea of a shade below minimum brightness.
+
+The pictures and videos on this page show Wikipedia's [Tawny owl](https://en.wikipedia.org/wiki/Tawny_owl) article, by [its editors](https://en.wikipedia.org/w/index.php?title=Tawny_owl&action=history), shaded by Owlshade. The photos in it are by [Martin Mecnarowski](https://commons.wikimedia.org/wiki/File:Strix_aluco_3_(Martin_Mecnarowski).jpg) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) and [Catalaalatac](https://commons.wikimedia.org/wiki/File:Poll_de_gamar%C3%BAs_eurasi%C3%A0tic_(Strix_aluco).jpg) (CC BY-SA 4.0), and the map is by [Achim Raschka](https://commons.wikimedia.org/wiki/File:Strix_aluco_distribution_map.png) (CC BY-SA 3.0). These pictures and videos are shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), not MIT.
 
 ## Licence
 
