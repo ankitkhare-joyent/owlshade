@@ -1,8 +1,24 @@
+import CoreVideo
 import simd
+import Vision
 
-/// Puts QR codes together from the corner marks found in a frame.
+/// Finds codes to keep scannable. QR codes are put together from their corner
+/// marks in every frame; other kinds take Apple's detector, tens of
+/// milliseconds, so that only looks once the screen has settled.
 enum Codes {
     static let most = 16
+
+    /// Boxes in pixels around barcodes and other codes, with their clear margin.
+    static func detect(_ handler: VNImageRequestHandler, width: Int, height: Int) -> [SIMD4<Float>] {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = request.symbologies.filter { $0 != .qr }
+        guard (try? handler.perform([request])) != nil else { return [] }
+        return (request.results ?? []).prefix(most).map {
+            let b = $0.boundingBox, w = Float(width), h = Float(height)
+            let margin = max(16, 0.05 * Float(b.width) * w)
+            return SIMD4(Float(b.minX) * w - margin, Float(1 - b.maxY) * h - 16, Float(b.maxX) * w + margin, Float(1 - b.minY) * h + 16)
+        }
+    }
 
     /// Three marks of one size at the corners of a square make a code. Returns
     /// its bounds, including some of the clear margin that readers need.

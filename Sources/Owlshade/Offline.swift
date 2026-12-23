@@ -1,4 +1,6 @@
 import AppKit
+import CoreImage
+import Vision
 import Metal
 import QuartzCore
 
@@ -101,7 +103,7 @@ enum Offline {
     }
 
     /// Returns what the eye would see: the overlay composited over the input.
-    static func composite(_ input: Image, _ params: ShadeParams, runs: Int = 12) throws -> (Image, frameMs: Double) {
+    static func composite(_ input: Image, _ params: ShadeParams, runs: Int = 12, codes: [SIMD4<Float>] = []) throws -> (Image, frameMs: Double) {
         guard let device = MTLCreateSystemDefaultDevice() else { throw AppError("No Metal device") }
         let renderer = try TextRenderer(device: device)
         let source = target(device, input.width, input.height)!, target = target(device, input.width, input.height)!
@@ -111,6 +113,7 @@ enum Offline {
         for _ in 0..<runs { // lets the GPU clock up; the median of the later half is reported
             let start = CACurrentMediaTime()
             renderer.analyze(source)
+            _ = renderer.hold(codes)
             let buffer = renderer.queue.makeCommandBuffer()!
             renderer.encode(buffer, source: source, target: target, params: params)
             buffer.commit()
@@ -227,6 +230,51 @@ enum Offline {
         return bad == 0
     }
 
+    /// Codes must still scan at every setting. Reads them back with Vision.
+    static func checkCodes(savingTo folder: String?, _ check: (String, Bool, Double) -> Void) throws {
+        let kinds: [(name: String, filter: String, sizes: [CGFloat])] = [
+            ("QR", "CIQRCodeGenerator", [3, 4, 5, 8, 12, 24]), ("Aztec", "CIAztecCodeGenerator", [4, 8]),
+            ("bar", "CICode128BarcodeGenerator", [2, 4]), ("PDF417", "CIPDF417BarcodeGenerator", [3, 5])]
+        for kind in kinds { for grey in [1.0, 0.1] {
+            var expected: Set<String> = []
+            let input = Image(width: 2560, height: 1600) { ctx in
+                ctx.setFillColor(gray: grey, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: 2560, height: 1600))
+                ctx.interpolationQuality = .none
+                var x: CGFloat = 60
+                for size in kind.sizes {
+                    let text = "https://example.com/\(kind.name)/\(Int(size))"
+                    guard let f = CIFilter(name: kind.filter) else { continue }
+                    f.setValue(Data(text.utf8), forKey: "inputMessage")
+                    guard let o = f.outputImage, let code = CIContext().createCGImage(o, from: o.extent) else { continue }
+                    let r = CGRect(x: x, y: 120, width: CGFloat(code.width) * size, height: CGFloat(code.height) * size)
+                    ctx.setFillColor(gray: 1, alpha: 1)
+                    ctx.fill(r.insetBy(dx: -4 * size, dy: -4 * size))
+                    ctx.draw(code, in: r)
+                    expected.insert(text)
+                    x = r.maxX + 100
+                }
+            }
+            let plain = NSTemporaryDirectory() + "owlshade-codes-\(ProcessInfo.processInfo.processIdentifier).png"
+            try input.write(plain)
+            defer { try? FileManager.default.removeItem(atPath: plain) }
+            let boxes = Codes.detect(VNImageRequestHandler(url: URL(fileURLWithPath: plain)), width: 2560, height: 1600)
+            for (name, darkness, chalk) in [("40%", 0.4, false), ("80%", 0.8, false), ("100%", 1.0, false), ("chalkboard", 0.5, true)] {
+                let p = Look(darkness: darkness, textBoost: true, textLevel: 0.6, borderLevel: 0.2, chalkboard: chalk,
+                             dimPointer: false, clearScreen: false, panelOpen: false).params
+                let (out, _) = try composite(input, p, runs: 1, codes: boxes)
+                let file = NSTemporaryDirectory() + "owlshade-code-\(ProcessInfo.processInfo.processIdentifier).png"
+                try out.write(file)
+                defer { try? FileManager.default.removeItem(atPath: file) }
+                if let folder { try out.write("\(folder)/code-\(kind.name)-\(grey == 1 ? "light" : "dark")-\(name).png") }
+                let request = VNDetectBarcodesRequest()
+                try VNImageRequestHandler(url: URL(fileURLWithPath: file)).perform([request])
+                let read = Set((request.results ?? []).compactMap(\.payloadStringValue)).intersection(expected)
+                check("\(kind.name) codes on a \(grey == 1 ? "light" : "dark") page scan at \(name)", read.count == expected.count, Double(read.count))
+            }
+        } }
+    }
+
     static func selfTest(savingTo folder: String?) throws -> Bool {
         var ok = true
         func check(_ name: String, _ pass: Bool, _ detail: Double) {
@@ -256,6 +304,7 @@ enum Offline {
             if let folder { try out.write("\(folder)/chalk-\(scene.rawValue).png") }
             scene.checkChalk(out, p) { check("chalkboard \(scene.rawValue): \($0)", $1, $2) }
         }
+        try checkCodes(savingTo: folder, check)
         let page = Image(width: 2560, height: 1600) { Scene.article.draw($0, in: Scene.size) }
         let (gentle, _) = try composite(page, Look(darkness: 0.2, textBoost: true, textLevel: 0.6, dimPointer: false,
                                                    clearScreen: false, panelOpen: false).params)

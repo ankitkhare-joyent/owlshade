@@ -126,15 +126,15 @@ static float onPage(thread const float4 *page, float3 c) {
 
 // True if the colour at p continues in a straight line for 80px. Longer than
 // letters and the straight part of icon sides; too exact for photos.
-static bool runs(Tex src, int2 p, int2 along, int every = 8) {
+static bool runs(Tex src, int2 p, int2 along, int every = 8, int needed = 80) {
     int2 size = int2(src.get_width(), src.get_height());
     float3 c = src.read(uint2(p)).rgb;
     int length = 0;
-    for (int s = -1; s <= 1; s += 2) for (int k = every; k <= 80; k += every) {
+    for (int s = -1; s <= 1; s += 2) for (int k = every; k <= needed; k += every) {
         int2 q = p + along * k * s;
         if (any(q < 0) || any(q >= size) || apart(src.read(uint2(q)).rgb, c) >= 0.012) break;
         length += every;
-        if (length >= 80) return true;
+        if (length >= needed) return true;
     }
     return false;
 }
@@ -204,9 +204,10 @@ kernel void findCores(Tex src [[texture(0)]],
     }
     flats[cell.y * grid.x + cell.x] = paper;
     bool plain = true, inside = tiles[t.y * tileGrid.x + t.x].a < 0.4; // no main colour: not text on a card
-    for (int i = 0; i < 16 && (plain || inside); i++) {
+    int alike = 0;
+    for (int i = 0; i < 16; i++) {
         float3 q = src.read(uint2(clamp(p + ring[i], int2(0), size - 1))).rgb;
-        if (apart(q, c) > 0.12) plain = false;
+        if (apart(q, c) > 0.12) plain = false; else alike++;
         if (min(q.r, min(q.g, q.b)) > 0.95) inside = false; // white lettering over a picture
         for (int k = 0; k < known; k++) if (apart(q, page[k].rgb) < 0.08) inside = false;
     }
@@ -214,13 +215,23 @@ kernel void findCores(Tex src [[texture(0)]],
     for (int a = 0; a < 2 && !plain; a++) {
         int2 along = a ? int2(0, 1) : int2(1, 0);
         #define SAME(k) (apart(src.read(uint2(clamp(p + along.yx * (k), int2(0), size - 1))).rgb, c) < 0.02)
-        plain = ((SAME(3) && SAME(-3)) || (SAME(3) && SAME(6)) || (SAME(-3) && SAME(-6))) && runs(src, p, along, 4);
+        plain = ((SAME(3) && SAME(-3)) || (SAME(3) && SAME(6)) || (SAME(-3) && SAME(-6))) && runs(src, p, along, 4, 120); // longer than the stems of headlines
         #undef SAME
     }
     // A colour that fills most of its surroundings is a surface as well, such as
     // a small button with its label in the way of the disc.
     float4 main = tiles[t.y * tileGrid.x + t.x];
-    cores[cell.y * grid.x + cell.x] = plain ? core(c, 1) : inside ? core(c, 2) : main.a > 0.5 ? core(main.rgb, 1) : uchar4(0);
+    bool colored = max3(c) - min(c.r, min(c.g, c.b)) > 0.5;
+    bool filled = (main.a > (colored ? 0.5 : 0.75) || (alike >= 13 && main.a > 0.6)) && apart(main.rgb, c) < 0.12; // a label may be in the way
+    // Logos are smaller, but coloured; bold headlines rarely are.
+    if (!plain && !filled && colored) {
+        filled = true;
+        for (int i = 0; i < 8 && filled; i++)
+            filled = apart(src.read(uint2(clamp(p + ring[i] * 9 / 16, int2(0), size - 1))).rgb, c) < 0.12;
+    }
+    // The inside of a thick letter is of one colour too, but takes a closer look.
+    if (!plain && paper >= 0 && paper < 0.5) flats[cell.y * grid.x + cell.x] = -1;
+    cores[cell.y * grid.x + cell.x] = plain ? core(c, 1) : inside ? core(c, 2) : filled ? core(c, 1) : uchar4(0);
 }
 
 // Sums up lines of pixels between the centres of neighbouring tiles, see PageMap.
@@ -345,12 +356,17 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device uchar4 *c
     // Blended edge pixels belong to whatever they border on.
     const int2 beside[4] = {int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2)};
     int2 from = p;
+    float3 own = c;
     float d = apart(c, bg);
+    bool solid[2] = {false, false}; // matches a neighbour sideways, up or down
     for (int i = 0; i < 4; i++) {
         float3 q = src.read(uint2(clamp(p + beside[i], int2(0), size - 1))).rgb;
         float e = apart(q, bg);
-        if (e > d) { d = e; c = q; from = p + beside[i]; }
+        solid[i / 2] |= apart(q, own) < 0.02;
+        if (e > d + 0.05) { d = e; c = q; from = p + beside[i]; }
     }
+    if (solid[0] && solid[1]) { c = own; from = p; d = apart(c, bg); }
+    bool white = min(c.r, min(c.g, c.b)) > 0.9; // lettering over a photo isn't part of it
     float same = min(0.35, d * 0.5), clear = min(0.2, d * 0.5);
     if ((any(c + same < float3(reach.low.rgb) / 255) || any(c - same > float3(reach.high.rgb) / 255))) return false;
     int tried = 0;
@@ -359,13 +375,13 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device uchar4 *c
         for (int x = -ring; x <= ring; x += (abs(y) == ring || ring == 0) ? 1 : 2 * ring) {
             int2 g = home + int2(x, y);
             int2 away = g * CELL + CELL / 2 - p;
-            if (any(g < 0) || any(g >= grid) || away.x * away.x + away.y * away.y > 30 * 30) continue;
+            if (any(g < 0) || any(g >= grid) || away.x * away.x + away.y * away.y > 34 * 34) continue;
             uchar4 near = cores[g.y * grid.x + g.x];
-            if (near.a == 0 || (near.a == 1 && apart(float3(near.rgb) / 255, c) >= same)) continue;
+            if (near.a == 0 || (near.a == 2 && white) || (near.a == 1 && apart(float3(near.rgb) / 255, c) >= same)) continue;
             // It only counts if no background lies in between.
             bool joined = true;
             for (int i = 1; i <= 5 && joined; i++)
-                joined = apart(src.read(uint2(clamp(from + away * i / 6, int2(0), size - 1))).rgb, bg) > clear;
+                joined = apart(src.read(uint2(clamp(from + (g * CELL + CELL / 2 - from) * i / 6, int2(0), size - 1))).rgb, bg) > clear;
             if (joined) return true;
             if (++tried == 24) return false;
         }
@@ -425,7 +441,7 @@ static bool isCaption(Tex src, int2 p, float3 c) {
         int2 q = clamp(p + int2(x, y), int2(0), size - 1);
         white += luma(src.read(uint2(q)).rgb) > 0.9;
     }
-    if (white > 18) return false; // of 40
+    if (white > 26) return false; // of 40
     // Diagonals settle the joints of letters such as H.
     const int2 axes[4] = {int2(1, 0), int2(0, 1), int2(1, 1), int2(1, -1)};
     for (int a = 0; a < 4; a++) {
@@ -442,7 +458,7 @@ static bool isCaption(Tex src, int2 p, float3 c) {
             crisp = k <= 24 && luma(src.read(uint2(q)).rgb) < 0.6;
             total += k;
         }
-        if (crisp && total <= (a < 2 ? 26 : 20)) return a > 1 || !runs(src, p, axes[a].yx);
+        if (crisp && total <= (a < 2 ? 34 : 28)) return a > 1 || !runs(src, p, axes[a].yx, 8, 120);
     }
     return false;
 }
@@ -581,7 +597,8 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     // A pale chip splits its tiles between two shades of the same page.
     float support = max(smoothstep(0.40, 0.54, flat), smoothstep(0.5, 0.9, under) * smoothstep(0.26, 0.36, flat));
     if (letters) support = 1;
-    if (support < 0.5 && here < 0.5 && isCaption(src, p, c)) return float4(float3(u.text), 1);
+    if ((support < 0.5 || d < 0.06) && !letters && here < 0.5 && isCaption(src, p, c)
+        && !isShape(src, p, c, luma(bg) > 0.6 ? float3(0) : bg, cores, shapes)) return float4(float3(u.text), 1);
     if (support <= 0.001 || d < 0.02) return float4(plain, 1);
     if (isShape(src, p, c, bg, cores, shapes)) return float4(plain, 1);
 

@@ -1,5 +1,6 @@
 import Metal
 import QuartzCore
+import simd
 
 /// Brightness of each kind of pixel; see Shaders.swift.
 struct ShadeParams: Equatable {
@@ -23,6 +24,8 @@ final class TextRenderer {
     private var tiles: MTLBuffer?, pages: MTLBuffer?, cores: MTLBuffer?, flats: MTLBuffer?, lines: MTLBuffer?, shapes: [MTLBuffer] = []
     private let marks: MTLBuffer // corner marks of QR codes
     private(set) var codes: [SIMD4<Float>] = []
+    /// Codes found by a slower search, kept for as long as their place looks the same.
+    private var held: [(box: SIMD4<Float>, looks: [SIMD4<Float>])] = []
     private var pageMap = PageMap()
     /// Milliseconds spent finding backgrounds on the GPU and the CPU.
     private(set) var analysis = (gpu: 0.0, cpu: 0.0)
@@ -90,11 +93,34 @@ final class TextRenderer {
         codes = Codes.find((0..<min(256, Int(marks.contents().load(as: UInt32.self)))).map {
             SIMD3(floats[$0 * 3], floats[$0 * 3 + 1], floats[$0 * 3 + 2])
         })
+        held.removeAll { code in
+            let now = looks(in: code.box)
+            return now.count != code.looks.count || zip(now, code.looks).contains { simd_reduce_max(simd_abs($0 - $1)) > 0.02 }
+        }
+        codes = Array((codes + held.map(\.box)).prefix(Codes.most))
         let start = CACurrentMediaTime()
         defer { analysis = ((buffer.gpuEndTime - buffer.gpuStartTime) * 1000, (CACurrentMediaTime() - start) * 1000) }
         pageMap.update(tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self),
                        lines: lines.contents().assumingMemoryBound(to: SIMD8<UInt8>.self), width: width, height: height,
                        out: pages.contents().assumingMemoryBound(to: SIMD4<Float>.self))
+    }
+
+    /// Protects codes found in the frame analysed last. False if there's nothing new.
+    func hold(_ boxes: [SIMD4<Float>]) -> Bool {
+        let fresh = boxes.filter { box in !held.contains { simd_reduce_max(simd_abs($0.box - box)) < 24 } }
+        held += fresh.map { ($0, looks(in: $0)) }
+        codes = Array((codes + fresh).prefix(Codes.most))
+        return !fresh.isEmpty
+    }
+
+    /// The tiles well inside a box, which is enough to notice that it changed.
+    private func looks(in box: SIMD4<Float>) -> [SIMD4<Float>] {
+        guard let tiles else { return [] }
+        let t = Float(Self.tile), width = (size.0 + Self.tile - 1) / Self.tile, height = (size.1 + Self.tile - 1) / Self.tile
+        let all = tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        let x0 = max(0, Int(box.x / t) + 1), x1 = min(width, Int(box.z / t)), y0 = max(0, Int(box.y / t) + 1), y1 = min(height, Int(box.w / t))
+        guard x0 < x1, y0 < y1 else { return [] }
+        return (y0..<y1).flatMap { y in (x0..<x1).map { all[y * width + $0] } }
     }
 
     /// Needs `analyze` first, but not again when only the sliders moved.

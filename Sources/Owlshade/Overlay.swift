@@ -4,6 +4,7 @@ import CoreVideo
 import Metal
 import QuartzCore
 import ScreenCaptureKit
+import Vision
 
 /// The shade for one display. A plain black layer is the safe default; the
 /// Metal layer replaces it only while live frames are arriving.
@@ -39,6 +40,8 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     private let pendingLock = NSLock()
     private var pending: (buffer: CVPixelBuffer, shown: Double)?
     private var skipped = 0
+    private let looking = DispatchQueue(label: "owlshade.codes", qos: .utility)
+    private var frames = 0, lookPlanned = false, lastLook = 0.0
     private var renderer: TextRenderer?
     private var cache: CVMetalTextureCache?
     private var frame: (buffer: CVPixelBuffer, texture: CVMetalTexture)?
@@ -276,6 +279,33 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         frame = (pixels, texture)
         captured = shown
         draw(reanalyze: true)
+        frames += 1
+        if !lookPlanned { planLook(after: 0.3) }
+    }
+
+    /// Looks for barcodes once the screen has been still for a moment, or every
+    /// two seconds if it never is.
+    private func planLook(after delay: Double) {
+        lookPlanned = true
+        let seen = frames
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.lookPlanned = false
+            guard self.activeGeneration != 0, let buffer = self.frame?.buffer else { return }
+            if self.frames != seen, CACurrentMediaTime() - self.lastLook < 2 { return self.planLook(after: delay) }
+            self.lastLook = CACurrentMediaTime()
+            let at = self.frames
+            self.looking.async {
+                let found = Codes.detect(VNImageRequestHandler(cvPixelBuffer: buffer), width: CVPixelBufferGetWidth(buffer),
+                                         height: CVPixelBufferGetHeight(buffer))
+                guard !found.isEmpty else { return }
+                self.queue.async {
+                    // A newer frame may have moved everything: look again instead.
+                    guard self.frames == at else { if !self.lookPlanned { self.planLook(after: delay) }; return }
+                    if self.renderer?.hold(found) == true { self.draw(reanalyze: false) }
+                }
+            }
+        }
     }
 
     private func draw(reanalyze: Bool) {
