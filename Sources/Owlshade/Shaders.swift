@@ -348,7 +348,7 @@ kernel void spreadDown(const device Reach *in [[buffer(0)]], device Reach *out [
 
 // Is p, a pixel off the background bg, attached to a solid core?
 static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device uchar4 *cores,
-                    const device Reach *shapes) {
+                    const device Reach *shapes, float most = 0.35) {
     int2 size = int2(src.get_width(), src.get_height());
     int2 grid = (size + CELL - 1) / CELL, home = p / CELL;
     Reach reach = shapes[home.y * grid.x + home.x];
@@ -367,7 +367,7 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device uchar4 *c
     }
     if (solid[0] && solid[1]) { c = own; from = p; d = apart(c, bg); }
     bool white = min(c.r, min(c.g, c.b)) > 0.9; // lettering over a photo isn't part of it
-    float same = min(0.35, d * 0.5), clear = min(0.2, d * 0.5);
+    float same = min(most, d * 0.5), clear = min(0.2, d * 0.5);
     if ((any(c + same < float3(reach.low.rgb) / 255) || any(c - same > float3(reach.high.rgb) / 255))) return false;
     int tried = 0;
     // Nearest cells first: inside a shape the search ends at once.
@@ -441,7 +441,7 @@ static bool isCaption(Tex src, int2 p, float3 c) {
         int2 q = clamp(p + int2(x, y), int2(0), size - 1);
         white += luma(src.read(uint2(q)).rgb) > 0.9;
     }
-    if (white > 26) return false; // of 40
+    if (white > 31) return false; // of 40
     // Diagonals settle the joints of letters such as H.
     const int2 axes[4] = {int2(1, 0), int2(0, 1), int2(1, 1), int2(1, -1)};
     for (int a = 0; a < 4; a++) {
@@ -455,7 +455,7 @@ static bool isCaption(Tex src, int2 p, float3 c) {
                 if (luma(src.read(uint2(q)).rgb) < 0.95) break;
             }
             int2 q = clamp(p + axes[a] * (k + 2) * s, int2(0), size - 1);
-            crisp = k <= 24 && luma(src.read(uint2(q)).rgb) < 0.6;
+            crisp = k <= 24 && luma(src.read(uint2(q)).rgb) < 0.78;
             total += k;
         }
         if (crisp && total <= (a < 2 ? 34 : 28)) return a > 1 || !runs(src, p, axes[a].yx, 8, 120);
@@ -595,7 +595,17 @@ static float4 shadePixel(float2 at, bool border, Tex src, constant Params &u,
     float support = max(smoothstep(0.40, 0.54, flat), smoothstep(0.5, 0.9, under) * smoothstep(0.26, 0.36, flat));
     if (letters) support = 1;
     if ((support < 0.5 || d < 0.06) && !letters && here < 0.5 && isCaption(src, p, c)
-        && !isShape(src, p, c, luma(bg) > 0.6 ? float3(0) : bg, cores, shapes)) return float4(float3(u.text), 1);
+        && !isShape(src, p, c, luma(bg) > 0.85 ? float3(0) : bg, cores, shapes, 0.15)) return float4(float3(u.text), 1);
+    // Around lettering over a photo, clear the board instead of sketching its outline.
+    if (u.chalk > 0 && support < 0.5 && !letters && here < 0.5) {
+        const int2 beside[4] = {int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2)};
+        for (int i = 0; i < 8; i++) {
+            int2 q = clamp(p + beside[i & 3] * (i < 4 ? 1 : 2), int2(0), int2(src.get_width(), src.get_height()) - 1);
+            float3 n = src.read(uint2(q)).rgb;
+            if (isCaption(src, q, n) && !isShape(src, q, n, luma(bg) > 0.85 ? float3(0) : bg, cores, shapes, 0.15))
+                return float4(max(c * u.picture * 0.3, float3(u.text * smoothstep(0.6, 1.0, luma(c)))), 1);
+        }
+    }
     if (support <= 0.001 || d < 0.02) return float4(plain, 1);
     if (isShape(src, p, c, bg, cores, shapes)) return float4(plain, 1);
 
