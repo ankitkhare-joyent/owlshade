@@ -510,7 +510,7 @@ static bool inCode(float2 at, constant Codes &codes) {
     return false;
 }
 
-static float4 shadePixel(float2 at, Tex src, constant Params &u,
+static float4 shadePixel(float2 at, bool border, Tex src, constant Params &u,
                          const device float4 *tiles, const device float4 *pages, const device uchar4 *cores, const device float *flats,
                          const device Reach *shapes) {
     int2 p = int2(at);
@@ -537,13 +537,11 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     float2 w = f - float2(base);
     float3 bg = float3(0);
     float4 page[8]; // tiles on a boundary carry two
-    float4 tones[4];
     float4 other = float4(0); // the strongest surrounding colour that isn't this one
     float d = 10, flat = 0, own = 0;
     for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
         int2 g = clamp(base + int2(i, j), int2(0), grid - 1);
         float4 t = tiles[g.y * grid.x + g.x];
-        tones[j * 2 + i] = t;
         page[j * 2 + i] = pages[(g.y * grid.x + g.x) * 2];
         page[j * 2 + i + 4] = pages[(g.y * grid.x + g.x) * 2 + 1];
         float dist = apart(c, t.rgb);
@@ -591,8 +589,7 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     float3 plain = mix(drawn, c * u.background, here);
 
     if (empty) return float4(plain, 1);
-    if (u.border > 0 && (nearby & 4) && nearEdge(src, p, c) && true)
-        for (int a = 0; a < 2; a++) if (isBorder(src, p, c, int2(1 - a, a), page, tones)) return float4(max(plain, float3(u.border)), 1);
+    if (border) return float4(max(plain, float3(u.border)), 1);
 
     // A pale chip splits its tiles between two shades of the same page.
     float support = max(smoothstep(0.40, 0.54, flat), smoothstep(0.5, 0.9, under) * smoothstep(0.26, 0.36, flat));
@@ -621,9 +618,46 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     return float4(plain, 1);
 }
 
+// Chalk lines wander slightly, which makes straight edges look drawn by hand.
+static float2 wandered(float2 at, Tex src) {
+    float2 wander = float2(noise(at / 22), noise(at / 22 + 71)) - 0.5;
+    return clamp(at + wander * 3, float2(0), float2(src.get_width(), src.get_height()) - 1);
+}
+
+// Borders get a pass of their own: the GPU runs two small shaders faster than
+// one that holds everything.
+struct Marked { float border [[color(1)]]; };
+fragment Marked borderFragment(VOut in [[stage_in]],
+                               Tex src [[texture(0)]],
+                               constant Params &u [[buffer(0)]],
+                               const device float4 *tiles [[buffer(1)]],
+                               const device float4 *pages [[buffer(2)]],
+                               const device float *flats [[buffer(4)]],
+                               const device Reach *shapes [[buffer(5)]]) {
+    int2 p = int2(u.chalk > 0 ? wandered(in.position.xy, src) : in.position.xy);
+    int2 size = int2(src.get_width(), src.get_height()), cells = (size + CELL - 1) / CELL, grid = (size + TILE - 1) / TILE;
+    if (any(p >= size)) discard_fragment();
+    int cell = (p.y / CELL) * cells.x + p.x / CELL;
+    if (!(shapes[cell].low.a & 4) || (shapes[cell].low.a & 2) || flats[cell] >= 0) discard_fragment();
+    float3 c = src.read(uint2(p)).rgb;
+    if (!nearEdge(src, p, c)) discard_fragment();
+    float4 page[8], tones[4];
+    int2 base = int2(floor((float2(p) + 0.5) / float(TILE) - 0.5));
+    for (int i = 0; i < 4; i++) {
+        int2 g = clamp(base + int2(i & 1, i >> 1), int2(0), grid - 1);
+        tones[i] = tiles[g.y * grid.x + g.x];
+        page[i] = pages[(g.y * grid.x + g.x) * 2];
+        page[i + 4] = pages[(g.y * grid.x + g.x) * 2 + 1];
+    }
+    for (int a = 0; a < 2; a++) if (isBorder(src, p, c, int2(1 - a, a), page, tones)) return {1};
+    discard_fragment();
+    return {0};
+}
+
 // The whole screen is redrawn from one captured frame, so everything moves
 // together when scrolling.
-fragment float4 shadeFragment(VOut in [[stage_in]],
+struct Drawn { float4 color [[color(0)]]; };
+fragment Drawn shadeFragment(VOut in [[stage_in]], float marked [[color(1)]],
                               Tex src [[texture(0)]],
                               constant Params &u [[buffer(0)]],
                               const device float4 *tiles [[buffer(1)]],
@@ -633,19 +667,16 @@ fragment float4 shadeFragment(VOut in [[stage_in]],
                               const device Reach *shapes [[buffer(5)]],
                               constant Codes &codes [[buffer(6)]]) {
     float2 at = in.position.xy;
-    if (inCode(at, codes)) return float4(src.read(uint2(at)).rgb * codes.level, 1);
-    if (u.chalk == 0) return shadePixel(at, src, u, tiles, pages, cores, flats, shapes);
+    if (inCode(at, codes)) return {float4(src.read(uint2(at)).rgb * codes.level, 1)};
+    if (u.chalk == 0) return {shadePixel(at, marked > 0.5, src, u, tiles, pages, cores, flats, shapes)};
 
-    // A slight wander makes straight edges look drawn by hand.
-    float2 wander = float2(noise(at / 22), noise(at / 22 + 71)) - 0.5;
-    float2 size = float2(src.get_width(), src.get_height());
-    float3 c = shadePixel(clamp(at + wander * 3, float2(0), size - 1), src, u, tiles, pages, cores, flats, shapes).rgb;
+    float3 c = shadePixel(wandered(at, src), marked > 0.5, src, u, tiles, pages, cores, flats, shapes).rgb;
     // Plain luma would nearly lose blue, so lean on the strongest channel too.
     float chalk = mix(luma(c), max3(c), 0.5);
     // Chalk skips over the pits in the board; the board keeps some dust.
     float grain = noise(at / 1.6) * 0.65 + noise(at / 4.5 + 13) * 0.35;
     chalk *= mix(0.5, 1.0, smoothstep(0.22, 0.52, grain));
     float dust = 0.022 + 0.022 * noise(at / 130) + 0.012 * noise(at / 3);
-    return float4(float3(min(1.0, chalk + dust)), 1);
+    return {float4(float3(min(1.0, chalk + dust)), 1)};
 }
 """

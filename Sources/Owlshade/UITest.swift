@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import Carbon.HIToolbox
 
 /// `Owlshade --ui-test folder` runs the real app off-screen: it clicks the real
@@ -45,6 +46,13 @@ final class UITest {
         return out!
     }
 
+    /// Processor seconds this app has used.
+    private static func processorTime() -> Double {
+        var u = rusage()
+        getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
+    }
+
     func run() async {
         let s = app.settings
         await wait(0.3)
@@ -67,9 +75,19 @@ final class UITest {
         }
 
         // Scrolling: 60 different frames a second, as a screen would send them.
-        for page in [Scene.videosDark, .article] {
+        var pages = [Scene.videosDark, .article].map { page in
+            (name: page.rawValue, draw: { (ctx: CGContext, by: CGFloat) in page.draw(ctx, in: size, scroll: by) })
+        }
+        // Pictures of real websites: OWLSHADE_PAGES="a.png b.png"
+        for file in (ProcessInfo.processInfo.environment["OWLSHADE_PAGES"] ?? "").split(separator: " ").map(String.init) {
+            guard let cg = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+            pages.append(((file as NSString).lastPathComponent, { ctx, by in
+                for y in [by, by - size.height] { ctx.draw(cg, in: CGRect(x: 0, y: y, width: size.width, height: size.height)) }
+            }))
+        }
+        for page in pages {
             let frames = (0..<12).map { i in
-                frame(Offline.Image(width: width, height: height) { page.draw($0, in: size, scroll: CGFloat(i) * 24) })
+                frame(Offline.Image(width: width, height: height) { page.draw($0, CGFloat(i) * 24) })
             }
             overlay.resetTiming()
             let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "feed", qos: .userInteractive))
@@ -77,13 +95,45 @@ final class UITest {
             timer.schedule(deadline: .now(), repeating: 1.0 / 60, leeway: .nanoseconds(0))
             timer.setEventHandler { overlay.receive(frames[i % 12], shown: CACurrentMediaTime()); i += 1 }
             timer.resume()
+            let used = Self.processorTime()
             await wait(2)
+            let load = (Self.processorTime() - used) / 2 * 100
             timer.cancel()
             let t = overlay.timing(), a = overlay.analysis
-            check("\(page.rawValue) scrolling: smooth", t.fps > 57, String(format: "%.0f fps", t.fps))
-            check("\(page.rawValue) scrolling: drawn within a frame", t.latency < 0.0167,
+            check("\(page.name) scrolling: smooth", t.fps > 57, String(format: "%.0f fps", t.fps))
+            check("\(page.name) scrolling: drawn within a frame", t.latency < 0.0167,
                   String(format: "%.1f ms (analysis %.1f + %.1f)", t.latency * 1000, a.gpu, a.cpu))
+            check("\(page.name) scrolling: light on the processor", load < 40, String(format: "%.0f%% of one core", load))
         }
+
+        let used = Self.processorTime()
+        await wait(1.5)
+        let idle = (Self.processorTime() - used) / 1.5 * 100
+        check("a still screen takes next to no processor time", idle < 2, String(format: "%.1f%% of one core", idle))
+
+        // A barcode is found once the screen settles, and let go once it's gone.
+        s.darkness = 1
+        func barcode(_ shown: Bool) -> CVPixelBuffer {
+            frame(Offline.Image(width: width, height: height) { ctx in
+                ctx.setFillColor(gray: 1, alpha: 1)
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let f = CIFilter(name: "CICode128BarcodeGenerator")!
+                f.setValue(Data("OWLSHADE".utf8), forKey: "inputMessage")
+                ctx.interpolationQuality = .none
+                if shown, let o = f.outputImage, let code = CIContext().createCGImage(o, from: o.extent) {
+                    ctx.draw(code, in: CGRect(x: 800, y: 700, width: code.width * 4, height: code.height * 4))
+                }
+            })
+        }
+        overlay.receive(barcode(true), shown: 0)
+        await wait(1)
+        let margin = CGRect(x: 800, y: 700, width: 40, height: 100) // clear in the code, so the page if unprotected
+        let kept = overlay.result()?.image.stats(margin).peak ?? 0
+        check("a barcode is protected once the screen settles", kept > 0.3, kept)
+        overlay.receive(barcode(false), shown: 0)
+        await wait(0.1)
+        let gone = overlay.result()?.image.stats(margin).peak ?? 1
+        check("its place is dark again when it goes", gone < 0.1, gone)
 
         // The panel, using real clicks.
         s.darkness = 0.7

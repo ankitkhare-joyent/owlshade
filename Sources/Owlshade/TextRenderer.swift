@@ -17,6 +17,8 @@ final class TextRenderer {
     let device: MTLDevice
     let queue: MTLCommandQueue
     private let analyze: MTLComputePipelineState, findCores: MTLComputePipelineState
+    private let border: MTLRenderPipelineState
+    private var borders: MTLTexture? // kept in on-chip memory only
     private let trace: MTLComputePipelineState
     private let findMarks: MTLComputePipelineState
     private let spread: [MTLComputePipelineState]
@@ -48,7 +50,10 @@ final class TextRenderer {
         d.vertexFunction = library.makeFunction(name: "shadeVertex")
         d.fragmentFunction = library.makeFunction(name: "shadeFragment")
         d.colorAttachments[0].pixelFormat = Self.format
+        d.colorAttachments[1].pixelFormat = .r8Unorm
         shade = try device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = library.makeFunction(name: "borderFragment")
+        border = try device.makeRenderPipelineState(descriptor: d)
     }
 
     /// Finds the backgrounds in a frame. Waits for the GPU, about a millisecond.
@@ -145,13 +150,21 @@ final class TextRenderer {
             }
             e.endEncoding()
         }
+        if borders?.width != target.width || borders?.height != target.height {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: target.width, height: target.height, mipmapped: false)
+            d.usage = .renderTarget
+            d.storageMode = .memoryless
+            borders = device.makeTexture(descriptor: d)
+        }
         let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[1].texture = borders
+        pass.colorAttachments[1].loadAction = .clear
+        pass.colorAttachments[1].storeAction = .dontCare
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         if let e = buffer.makeRenderCommandEncoder(descriptor: pass) {
             var p = params
-            e.setRenderPipelineState(shade)
             e.setFragmentTexture(source, index: 0)
             e.setFragmentBuffer(tiles, offset: 0, index: 1)
             e.setFragmentBuffer(pages, offset: 0, index: 2)
@@ -164,6 +177,11 @@ final class TextRenderer {
             for (i, box) in codes.enumerated() { boxes[i + 1] = box }
             e.setFragmentBytes(boxes, length: boxes.count * 16, index: 6)
             e.setFragmentBytes(&p, length: MemoryLayout<ShadeParams>.stride, index: 0)
+            if params.border > 0 {
+                e.setRenderPipelineState(border)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            e.setRenderPipelineState(shade)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }
