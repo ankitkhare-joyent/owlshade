@@ -5,7 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let settings = Settings.shared
     let model = PanelModel()
     let popover = NSPopover()
-    private var item: NSStatusItem!
+    private var item: NSStatusItem? // none while testing off-screen
+    private let testing = UITest.folder != nil
     private let hotKeys = HotKeys()
     private let watcher = SystemUIWatcher()
     private(set) var overlays: [Overlay] = []
@@ -13,12 +14,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var scheduleTimer: Timer?
     private var wasInSchedule: Bool?
     /// Diagnostics can force the mode used around system dialogs.
+    var testPanelOpen = false { didSet { apply() } }
     var forceClearScreen = false { didSet { apply() } }
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.target = self
-        item.button?.action = #selector(togglePanel)
+        if !testing { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) }
+        item?.button?.target = self
+        item?.button?.action = #selector(togglePanel)
         let host = NSHostingController(rootView: PanelView(settings: settings, model: model))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
@@ -46,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.followSchedule()
         }
-        if Diagnose.path == nil, settings.enabled, settings.textBoost, !CGPreflightScreenCaptureAccess() {
+        if !testing, settings.enabled, settings.textBoost || settings.chalkboard, !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
     }
@@ -60,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         overlays = NSScreen.screens.compactMap { screen in
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
             else { return nil }
-            let overlay = Overlay(screen: screen, displayID: id)
+            let overlay = Overlay(screen: screen, displayID: id, offscreen: testing)
             overlay.onStatus = { [weak self] status in
                 if self?.model.status != status { self?.model.status = status }
             }
@@ -77,17 +79,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let active = settings.enabled && model.pausedUntil == nil
         watcher.setRunning(active)
         // Diagnostics must not depend on what else is on screen.
-        let clear = Diagnose.path == nil ? watcher.needsClearScreen : forceClearScreen
+        let clear = !testing ? watcher.needsClearScreen : forceClearScreen
         if model.steppedAside != (active && clear) { model.steppedAside = active && clear }
         for overlay in overlays {
             let look = active ? Look(
                 darkness: settings.darkness(for: overlay.key), textBoost: settings.textBoost,
-                textLevel: settings.textLevel, contrast: settings.contrast, dimPointer: settings.dimPointer,
-                clearScreen: clear, panelOpen: popover.isShown) : .off
-            overlay.apply(look, textBoost: active && settings.textBoost)
+                textLevel: settings.textLevel, borderLevel: settings.borderLevel,
+                chalkboard: settings.chalkboard, dimPointer: settings.dimPointer,
+                clearScreen: clear, panelOpen: popover.isShown || testPanelOpen) : .off
+            overlay.apply(look, textBoost: active && (settings.textBoost || settings.chalkboard))
         }
-        item.button?.image = NSImage(systemSymbolName: active ? "moon.fill" : "moon",
-                                     accessibilityDescription: "Inkglow")
+        item?.button?.image = NSImage(systemSymbolName: active ? "moon.fill" : "moon",
+                                     accessibilityDescription: "Owlshade")
     }
 
     /// Switches only when a boundary is crossed, so a manual change holds
@@ -124,11 +127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func installHotKeys() {
         hotKeys.removeAll()
-        guard model.recording == nil, Diagnose.path == nil else { return }
+        guard model.recording == nil else { return }
         var taken: [String] = []
         for action in Action.allCases {
             guard let shortcut = settings.shortcut(action) else { continue }
-            if !hotKeys.add(shortcut, { [weak self] in self?.perform(action) }) { taken.append(shortcut.label) }
+            // The UI test runs the actions itself and leaves the real keys alone.
+            if !hotKeys.add(shortcut, register: !testing, { [weak self] in self?.perform(action) }) { taken.append(shortcut.label) }
         }
         model.shortcutWarning = taken.isEmpty ? nil : "In use by another app: \(taken.joined(separator: ", "))"
     }
@@ -144,13 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         case .dimmerText: settings.textLevel = nudge(settings.textLevel, -0.05)
         case .toggleShade: settings.enabled.toggle()
         case .toggleText: settings.textBoost.toggle()
+        case .chalkboard: settings.chalkboard.toggle()
         case .pause: togglePause()
         }
     }
 
     @objc func togglePanel() {
         if popover.isShown { return popover.performClose(nil) }
-        guard let button = item.button else { return }
+        guard let button = item?.button else { return }
         model.refresh()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

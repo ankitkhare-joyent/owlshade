@@ -1,0 +1,116 @@
+import Metal
+import QuartzCore
+
+/// Brightness of each kind of pixel; see Shaders.swift.
+struct ShadeParams: Equatable {
+    var background: Float
+    var picture: Float
+    var text: Float
+    var border: Float = 0
+    var chalk: Float = 0
+}
+
+/// Encodes the shader passes. Not thread safe: use one per queue.
+final class TextRenderer {
+    static let format = MTLPixelFormat.bgra8Unorm
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    private let analyze: MTLComputePipelineState, findCores: MTLComputePipelineState
+    private let spread: [MTLComputePipelineState]
+    private let shade: MTLRenderPipelineState
+    private var tiles: MTLBuffer?, pages: MTLBuffer?, cores: MTLBuffer?, flats: MTLBuffer?, shapes: [MTLBuffer] = []
+    private var pageMap = PageMap()
+    /// Milliseconds spent finding backgrounds on the GPU and the CPU.
+    private(set) var analysis = (gpu: 0.0, cpu: 0.0)
+    private var size = (0, 0)
+    private static let tile = PageMap.tile
+
+    init(device: MTLDevice) throws {
+        guard let queue = device.makeCommandQueue() else { throw AppError("No Metal command queue") }
+        self.device = device
+        self.queue = queue
+        let library = try device.makeLibrary(source: shaderSource, options: nil)
+        analyze = try device.makeComputePipelineState(function: library.makeFunction(name: "analyzeTiles")!)
+        findCores = try device.makeComputePipelineState(function: library.makeFunction(name: "findCores")!)
+        spread = try ["spreadAcross", "spreadDown"].map { try device.makeComputePipelineState(function: library.makeFunction(name: $0)!) }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "shadeVertex")
+        d.fragmentFunction = library.makeFunction(name: "shadeFragment")
+        d.colorAttachments[0].pixelFormat = Self.format
+        shade = try device.makeRenderPipelineState(descriptor: d)
+    }
+
+    /// Finds the backgrounds in a frame. Waits for the GPU, about a millisecond.
+    func analyze(_ source: MTLTexture, pixels: PageMap.Pixels) {
+        let width = (source.width + Self.tile - 1) / Self.tile, height = (source.height + Self.tile - 1) / Self.tile
+        if size != (source.width, source.height) {
+            size = (source.width, source.height)
+            let bytes = width * height * MemoryLayout<SIMD4<Float>>.stride
+            tiles = device.makeBuffer(length: bytes, options: .storageModeShared)
+            pages = device.makeBuffer(length: bytes * 2, options: .storageModeShared)
+            cores = device.makeBuffer(length: bytes * 4, options: .storageModePrivate)
+            flats = device.makeBuffer(length: bytes, options: .storageModePrivate)
+            shapes = (0..<2).compactMap { _ in device.makeBuffer(length: bytes, options: .storageModePrivate) }
+        }
+        guard let tiles, let pages, let buffer = queue.makeCommandBuffer(),
+              let e = buffer.makeComputeCommandEncoder() else { return }
+        e.setComputePipelineState(analyze)
+        e.setTexture(source, index: 0)
+        e.setBuffer(tiles, offset: 0, index: 0)
+        e.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        e.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        let start = CACurrentMediaTime()
+        defer { analysis = ((buffer.gpuEndTime - buffer.gpuStartTime) * 1000, (CACurrentMediaTime() - start) * 1000) }
+        pageMap.update(tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self), width: width, height: height, pixels: pixels,
+                       out: pages.contents().assumingMemoryBound(to: SIMD4<Float>.self))
+    }
+
+    /// Needs `analyze` first, but not again when only the sliders moved.
+    func encode(_ buffer: MTLCommandBuffer, source: MTLTexture, target: MTLTexture, params: ShadeParams) {
+        guard let tiles, let pages, let cores, let flats, shapes.count == 2, size == (source.width, source.height) else { return }
+        if let e = buffer.makeComputeCommandEncoder() {
+            e.setComputePipelineState(findCores)
+            e.setTexture(source, index: 0)
+            e.setBuffer(pages, offset: 0, index: 0)
+            e.setBuffer(cores, offset: 0, index: 1)
+            e.setBuffer(tiles, offset: 0, index: 2)
+            e.setBuffer(flats, offset: 0, index: 3)
+            let cells = MTLSize(width: (source.width + 7) / 8, height: (source.height + 7) / 8, depth: 1)
+            let group = MTLSize(width: 8, height: 8, depth: 1)
+            e.dispatchThreads(cells, threadsPerThreadgroup: group)
+            for (i, input) in [cores, shapes[0]].enumerated() {
+                e.setComputePipelineState(spread[i])
+                e.setBuffer(input, offset: 0, index: 0)
+                e.setBuffer(shapes[i], offset: 0, index: 1)
+                e.dispatchThreads(cells, threadsPerThreadgroup: group)
+            }
+            e.endEncoding()
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        if let e = buffer.makeRenderCommandEncoder(descriptor: pass) {
+            var p = params
+            e.setRenderPipelineState(shade)
+            e.setFragmentTexture(source, index: 0)
+            e.setFragmentBuffer(tiles, offset: 0, index: 1)
+            e.setFragmentBuffer(pages, offset: 0, index: 2)
+            e.setFragmentBuffer(cores, offset: 0, index: 3)
+            e.setFragmentBuffer(flats, offset: 0, index: 4)
+            e.setFragmentBuffer(shapes[1], offset: 0, index: 5)
+            e.setFragmentBytes(&p, length: MemoryLayout<ShadeParams>.stride, index: 0)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.endEncoding()
+        }
+    }
+}
+
+struct AppError: LocalizedError, CustomStringConvertible {
+    let description: String
+    var errorDescription: String? { description }
+    init(_ s: String) { description = s }
+}

@@ -7,7 +7,10 @@ final class Gamma {
     private var original: (r: [Float], g: [Float], b: [Float])?
     private(set) var level: Float = 1
 
-    init(display: CGDirectDisplayID) { self.display = display }
+    /// Off-screen tests track the level without touching the display.
+    private let real: Bool
+
+    init(display: CGDirectDisplayID, real: Bool) { self.display = display; self.real = real }
 
     static func read(_ display: CGDirectDisplayID) -> (r: [Float], g: [Float], b: [Float])? {
         var count = CGDisplayGammaTableCapacity(display)
@@ -22,6 +25,7 @@ final class Gamma {
     func set(_ wanted: Float) {
         let new = min(max(wanted, 0.01), 1)
         guard new != level else { return }
+        guard real else { level = new; return }
         if level == 1 { original = Self.read(display) }
         guard let o = original else { return }
         level = new

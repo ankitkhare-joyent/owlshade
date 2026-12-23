@@ -1,0 +1,237 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// `Owlshade --ui-test folder` runs the real app off-screen: it clicks the real
+/// panel in a window nobody can see and feeds imitation screens through the
+/// real drawing code. It never touches the display, menu bar, pointer,
+/// keyboard, or the user's settings, so the Mac stays usable.
+@MainActor
+final class UITest {
+    nonisolated static let folder: String? = {
+        let a = CommandLine.arguments
+        return a.firstIndex(of: "--ui-test").flatMap { a.indices.contains($0 + 1) ? a[$0 + 1] : nil }
+    }()
+
+    private let app: AppDelegate, folder: String
+    private var lines: [String] = [], failures = 0
+    private var window: NSWindow!
+
+    init(_ app: AppDelegate, folder: String) { self.app = app; self.folder = folder }
+
+    private func check(_ name: String, _ pass: Bool, _ detail: Any = "") {
+        lines.append("\(pass ? "ok  " : "FAIL") \(name) \(detail)")
+        if !pass { failures += 1 }
+        save()
+    }
+    private func note(_ s: String) { lines.append("     " + s); save() }
+    private func save() {
+        try? lines.joined(separator: "\n").write(toFile: folder + "/progress.txt", atomically: true, encoding: .utf8)
+    }
+    private func wait(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    /// The screen's pixels as capture delivers them.
+    private func frame(_ image: Offline.Image) -> CVPixelBuffer {
+        var out: CVPixelBuffer?
+        CVPixelBufferCreate(nil, image.width, image.height, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &out)
+        CVPixelBufferLockBaseAddress(out!, [])
+        let base = CVPixelBufferGetBaseAddress(out!)!, row = CVPixelBufferGetBytesPerRow(out!)
+        image.bytes.withUnsafeBytes { bytes in
+            for y in 0..<image.height {
+                memcpy(base + y * row, bytes.baseAddress! + y * image.width * 4, image.width * 4)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(out!, [])
+        return out!
+    }
+
+    func run() async {
+        let s = app.settings
+        await wait(0.3)
+        guard let overlay = app.overlays.first else { check("a display is found", false); return finish() }
+        let size = Scene.size, width = Int(size.width), height = Int(size.height)
+
+        for page in Scene.allCases {
+            let input = Offline.Image(width: width, height: height) { page.draw($0, in: size) }
+            let pixels = frame(input)
+            for darkness in [0.8, 1.0] {
+                s.darkness = darkness
+                overlay.receive(pixels, shown: CACurrentMediaTime())
+                await wait(0.08)
+                guard let shot = overlay.result() else { check("\(page.rawValue) is drawn", false); continue }
+                page.check(shot.image, shot.params, original: input) {
+                    self.check("\(page.rawValue) at \(Int(darkness * 100))%: \($0)", $1, String(format: "%.3f", $2))
+                }
+                if darkness == 1 { try? shot.image.write("\(folder)/\(page.rawValue).png") }
+            }
+        }
+
+        // Scrolling: 60 different frames a second, as a screen would send them.
+        for page in [Scene.videosDark, .article] {
+            let frames = (0..<12).map { i in
+                frame(Offline.Image(width: width, height: height) { page.draw($0, in: size, scroll: CGFloat(i) * 24) })
+            }
+            overlay.resetTiming()
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "feed", qos: .userInteractive))
+            var i = 0
+            timer.schedule(deadline: .now(), repeating: 1.0 / 60, leeway: .nanoseconds(0))
+            timer.setEventHandler { overlay.receive(frames[i % 12], shown: CACurrentMediaTime()); i += 1 }
+            timer.resume()
+            await wait(2)
+            timer.cancel()
+            let t = overlay.timing(), a = overlay.analysis
+            check("\(page.rawValue) scrolling: smooth", t.fps > 57, String(format: "%.0f fps", t.fps))
+            check("\(page.rawValue) scrolling: drawn within a frame", t.latency < 0.0167,
+                  String(format: "%.1f ms (analysis %.1f + %.1f)", t.latency * 1000, a.gpu, a.cpu))
+        }
+
+        // The panel, using real clicks.
+        s.darkness = 0.7
+        openPanel()
+        await wait(0.4)
+        picture("panel")
+        await drag("Darkness", to: 0.5)
+        check("Darkness slider", abs(s.darkness - 0.5) < 0.08, s.darkness)
+        await drag("Text brightness", to: 0.8)
+        check("Text brightness slider", abs(s.textLevel - 0.8) < 0.08, s.textLevel)
+        await drag("Borders and lines", to: 0.6)
+        check("Borders and lines slider", abs(s.borderLevel - 0.6) < 0.08, s.borderLevel)
+        let before = overlay.currentParams
+        await click("Chalkboard")
+        check("Chalkboard switch", s.chalkboard && overlay.currentParams.chalk == 1 && overlay.currentParams.background == 0)
+        await click("Chalkboard")
+        check("Chalkboard off restores the settings", !s.chalkboard && overlay.currentParams == before)
+        await click("Brighten text")
+        check("Brighten text switch turns off", !s.textBoost && !overlay.showsText)
+        await click("Brighten text")
+        overlay.receive(frame(Offline.Image(width: width, height: height) { Scene.article.draw($0, in: size) }), shown: 0)
+        await wait(0.3)
+        check("Brighten text switch turns on", s.textBoost && overlay.showsText)
+        await click("Shade")
+        check("Shade switch turns off", !s.enabled && !overlay.isShown)
+        await click("Shade")
+        check("Shade switch turns on", s.enabled && overlay.isShown)
+        await click("Pause")
+        check("Pause clears the screen", app.model.pausedUntil != nil && !overlay.isShown)
+        await click("Pause")
+        check("Resume dims again", app.model.pausedUntil == nil && overlay.isShown)
+        await click("More options")
+        await wait(0.4)
+        check("More options opens", app.model.showsMore)
+        picture("panel-more")
+        await click("Dim the pointer too")
+        check("Dim the pointer too", s.dimPointer && overlay.gamma.level < 1, overlay.gamma.level)
+        await click("Dim the pointer too")
+        check("Dim the pointer off", !s.dimPointer && overlay.gamma.level == 1, overlay.gamma.level)
+        await click("Shortcut Darker")
+        check("shortcut recorder starts", app.model.recording == .darker, app.model.recording?.rawValue ?? "none")
+        key(UInt16(kVK_F1), "")
+        await wait(0.2)
+        check("records F1 as a shortcut", s.shortcut(.darker)?.label == "F1", s.shortcut(.darker)?.label ?? "none")
+        await click("Reset")
+        check("Reset restores shortcuts", s.shortcut(.darker) == Action.darker.standard)
+        window.orderOut(nil)
+        app.testPanelOpen = false
+
+        // Shortcuts, through the same handler the system calls.
+        let darkness = s.darkness
+        HotKeys.simulate(Action.allCases.firstIndex(of: .darker)! + 1)
+        check("Darker shortcut", s.darkness > darkness, s.darkness)
+        HotKeys.simulate(Action.allCases.firstIndex(of: .toggleShade)! + 1)
+        check("Shade shortcut", !s.enabled)
+        HotKeys.simulate(Action.allCases.firstIndex(of: .toggleShade)! + 1)
+
+        app.forceClearScreen = true
+        await wait(0.2)
+        check("steps aside for system dialogs", !overlay.isShown && overlay.gamma.level < 1, overlay.gamma.level)
+        app.forceClearScreen = false
+        await wait(0.2)
+        check("returns after system dialogs", overlay.isShown && overlay.gamma.level == 1)
+        finish()
+    }
+
+    private func finish() {
+        lines.append(failures == 0 ? "PASSED" : "FAILED: \(failures)")
+        save()
+        try? FileManager.default.moveItem(atPath: folder + "/progress.txt", toPath: folder + "/result.txt")
+        UserDefaults.standard.removePersistentDomain(forName: "app.owlshade.uitest")
+        NSApp.terminate(nil)
+    }
+
+    // MARK: Driving the panel
+
+    private var panel: NSWindow? { window }
+    private var view: NSView? { window.contentViewController?.view }
+
+    /// Far outside every display, and never active.
+    private func openPanel() {
+        let controller = app.popover.contentViewController!
+        app.popover.contentViewController = NSViewController()
+        window = OffscreenWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderBack(nil)
+        app.testPanelOpen = true
+    }
+
+    /// In screen coordinates; the panel reports top-left based ones.
+    private func element(_ name: String) -> NSRect? {
+        guard let f = ControlMap.frames[name], let view else { return nil }
+        return window.convertToScreen(NSRect(x: f.minX, y: view.bounds.height - f.maxY, width: f.width, height: f.height))
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ p: NSPoint, _ w: NSWindow) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: w.convertPoint(fromScreen: p), modifierFlags: [],
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil,
+                           eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+    }
+
+    private func press(_ points: [NSPoint]) async {
+        guard let w = panel else { return }
+        // Controls track the mouse in their own loop, so queue the rest first.
+        for p in points.dropFirst() { NSApp.postEvent(mouse(.leftMouseDragged, p, w), atStart: false) }
+        NSApp.postEvent(mouse(.leftMouseUp, points.last!, w), atStart: false)
+        w.sendEvent(mouse(.leftMouseDown, points[0], w))
+        await wait(0.35)
+    }
+
+    private func click(_ name: String) async {
+        guard let r = element(name) else { return check("find “\(name)” in the panel", false) }
+        // Switches stretch across the panel with the knob at the right end.
+        await press([NSPoint(x: r.width > 200 ? r.maxX - 16 : r.midX, y: r.midY)])
+    }
+
+    private func drag(_ name: String, to fraction: CGFloat) async {
+        guard let r = element(name) else { return check("find “\(name)” in the panel", false) }
+        let end = NSPoint(x: r.minX + 10 + (r.width - 20) * fraction, y: r.midY)
+        await press([end, end])
+    }
+
+    private func key(_ code: UInt16, _ characters: String) {
+        guard let w = panel, let e = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: w.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+        NSApp.postEvent(e, atStart: false)
+    }
+
+    private func picture(_ name: String) {
+        guard let v = view,
+              let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(white: 0.16, alpha: 1).setFill()
+        v.bounds.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
+    }
+}
+
+/// AppKit would otherwise pull the window back onto a display.
+private final class OffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { true }
+}

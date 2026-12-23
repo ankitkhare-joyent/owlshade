@@ -10,7 +10,7 @@ final class SystemUIWatcher {
     private(set) var needsClearScreen = false
     private var timer: DispatchSourceTimer?
     private var locked = false
-    private let queue = DispatchQueue(label: "inkglow.watch", qos: .utility)
+    private let queue = DispatchQueue(label: "owlshade.watch", qos: .utility)
 
     static let owners: Set<String> = [
         "SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWarn",

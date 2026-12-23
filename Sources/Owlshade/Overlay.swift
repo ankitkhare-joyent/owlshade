@@ -15,6 +15,10 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     var onStatus: (String?) -> Void = { _ in }
 
     let window: NSWindow
+    /// Off-screen tests feed frames in and never show a window or capture.
+    private let offscreen: Bool
+    private var offscreenTarget: MTLTexture?
+    private(set) var isShown = false
     let gamma: Gamma
     private let plain = CALayer()
     private let metal = CAMetalLayer()
@@ -25,23 +29,33 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     private var generation = 0
     private var wantsText = false
     private var starting = false
+    private var activeOffscreen = 0
 
     // Render queue only.
-    private let queue = DispatchQueue(label: "inkglow.render", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "owlshade.render", qos: .userInteractive)
+    // Frames arrive on their own queue and only the newest waits to be drawn,
+    // so a slow moment drops frames instead of building up a delay.
+    private let captureQueue = DispatchQueue(label: "owlshade.capture", qos: .userInteractive)
+    private let pendingLock = NSLock()
+    private var pending: (buffer: CVPixelBuffer, shown: Double)?
+    private var skipped = 0
     private var renderer: TextRenderer?
     private var cache: CVMetalTextureCache?
     private var frame: (buffer: CVPixelBuffer, texture: CVMetalTexture)?
-    private var params = ShadeParams(shade: 0, textLevel: 0, contrast: 0)
+    private var params = ShadeParams(background: 1, picture: 1, text: 1)
     private var activeGeneration = 0
     private var announced = false
-    private var framesDrawn = 0
+    private var captured: Double = 0 // when the frame was on screen
+    private let timingLock = NSLock()
+    private var delays: [(at: Double, delay: Double)] = []
 
-    init(screen: NSScreen, displayID: CGDirectDisplayID) {
+    init(screen: NSScreen, displayID: CGDirectDisplayID, offscreen: Bool = false) {
+        self.offscreen = offscreen
         self.displayID = displayID
         key = CGDisplayCreateUUIDFromDisplayID(displayID)
             .map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? "\(displayID)"
         name = screen.localizedName
-        gamma = Gamma(display: displayID)
+        gamma = Gamma(display: displayID, real: !offscreen)
         let scale = screen.backingScaleFactor
         pixelSize = CGSize(width: (screen.frame.width * scale).rounded(),
                            height: (screen.frame.height * scale).rounded())
@@ -74,6 +88,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         metal.contentsScale = scale
         metal.drawableSize = pixelSize
         metal.maximumDrawableCount = 3
+        metal.displaySyncEnabled = false // the window server syncs; waiting twice adds a frame
         for l in [plain, metal] as [CALayer] { l.frame = view.bounds; root.addSublayer(l) }
 
         if let device = MTLCreateSystemDefaultDevice() {
@@ -97,13 +112,14 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         // is better than a flash.
         if gamma.level > look.gamma { gamma.set(look.gamma) }
         if look.showsWindow {
-            if !window.isVisible {
+            if !isShown, !offscreen {
                 window.orderFrontRegardless()
                 TopSpace.shared.add(window)
             }
-        } else if window.isVisible {
+        } else if isShown {
             window.orderOut(nil)
         }
+        isShown = look.showsWindow
         gamma.set(look.gamma)
 
         // Behind a system dialog the capture keeps running, so text returns at once.
@@ -115,6 +131,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         wantsText = false
         stopCapture()
         window.orderOut(nil)
+        isShown = false
         gamma.set(1)
     }
 
@@ -123,6 +140,14 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     private func startCapture() {
         guard stream == nil, !starting else { return }
         guard renderer != nil else { return onStatus("Text boost needs Metal, which isn't available.") }
+        if offscreen {
+            guard activeOffscreen == 0 else { return }
+            generation += 1
+            let mine = generation
+            activeOffscreen = mine
+            queue.async { self.activeGeneration = mine; self.announced = false }
+            return
+        }
         // Asking for content without permission would prompt on every slider move.
         guard CGPreflightScreenCaptureAccess() else { return onStatus(Self.permissionMessage) }
         starting = true
@@ -142,18 +167,19 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 // Capturing our own shade would feed it back into itself.
                 let me = content.applications.filter { $0.processID == getpid() }
-                guard !me.isEmpty else { throw AppError("Could not exclude Inkglow from capture") }
+                guard !me.isEmpty else { throw AppError("Could not exclude Owlshade from capture") }
                 let config = SCStreamConfiguration()
                 config.width = Int(pixelSize.width)
                 config.height = Int(pixelSize.height)
                 config.pixelFormat = kCVPixelFormatType_32BGRA
                 config.colorSpaceName = CGColorSpace.sRGB
-                config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+                // Faster than the display, so no frame waits for the next slot.
+                config.minimumFrameInterval = CMTime(value: 1, timescale: 120)
                 config.queueDepth = 4
                 config.showsCursor = false
                 let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
                 let s = SCStream(filter: filter, configuration: config, delegate: self)
-                try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+                try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
                 queue.async { self.activeGeneration = mine; self.announced = false }
                 try await s.startCapture()
                 guard wantsText, mine == generation else {
@@ -183,7 +209,8 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func stopCapture() {
-        guard stream != nil || starting else { return showPlain() }
+        activeOffscreen = 0
+        guard stream != nil || starting || offscreen else { return showPlain() }
         generation += 1
         let s = stream
         stream = nil
@@ -217,26 +244,71 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: Rendering (render queue)
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, activeGeneration != 0,
+        guard type == .screen,
               let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]],
               let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-              let pixels = sample.imageBuffer, let cache else { return }
+              let pixels = sample.imageBuffer else { return }
+        // Our own drawing can trigger captures in which nothing changed.
+        if let dirty = info.first?[.dirtyRects] as? [Any], dirty.isEmpty { skipped += 1; return }
+        receive(pixels, shown: (info.first?[.displayTime] as? UInt64).map(Self.seconds) ?? CACurrentMediaTime())
+    }
+
+    func receive(_ pixels: CVPixelBuffer, shown: Double) {
+        pendingLock.lock()
+        let waiting = pending != nil
+        pending = (pixels, shown)
+        pendingLock.unlock()
+        if !waiting { queue.async { self.drawPending() } }
+    }
+
+    private func drawPending() {
+        pendingLock.lock()
+        let next = pending
+        pending = nil
+        pendingLock.unlock()
+        guard let (pixels, shown) = next, activeGeneration != 0, let cache else { return }
         var texture: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(nil, cache, pixels, nil, TextRenderer.format,
                                                   CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels),
                                                   0, &texture)
         guard let texture else { return }
         frame = (pixels, texture)
+        captured = shown
         draw(reanalyze: true)
     }
 
     private func draw(reanalyze: Bool) {
-        guard let renderer, let frame, let source = CVMetalTextureGetTexture(frame.texture),
-              let drawable = metal.nextDrawable(), let buffer = renderer.queue.makeCommandBuffer() else { return }
-        renderer.encode(buffer, source: source, target: drawable.texture, params: params, reanalyze: reanalyze)
-        buffer.present(drawable)
-        framesDrawn += 1
+        guard let renderer, let frame, let source = CVMetalTextureGetTexture(frame.texture) else { return }
+        // Find backgrounds before asking for a drawable, which are scarce.
+        if reanalyze {
+            CVPixelBufferLockBaseAddress(frame.buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame.buffer, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(frame.buffer) else { return }
+            renderer.analyze(source, pixels: .init(
+                base: base.assumingMemoryBound(to: UInt8.self), rowBytes: CVPixelBufferGetBytesPerRow(frame.buffer),
+                width: source.width, height: source.height))
+        }
+        guard let buffer = renderer.queue.makeCommandBuffer() else { return }
+        let shown = captured
+        let presented: (Double) -> Void = { [weak self] time in
+            guard let self, reanalyze, time > 0 else { return }
+            self.timingLock.lock()
+            self.delays.append((time, time - shown))
+            if self.delays.count > 600 { self.delays.removeFirst(300) }
+            self.timingLock.unlock()
+        }
+        if offscreen {
+            if offscreenTarget == nil { offscreenTarget = Offline.target(renderer.device, source.width, source.height) }
+            guard let target = offscreenTarget else { return }
+            renderer.encode(buffer, source: source, target: target, params: params)
+            buffer.addCompletedHandler { _ in presented(CACurrentMediaTime()) }
+        } else {
+            guard let drawable = metal.nextDrawable() else { return }
+            renderer.encode(buffer, source: source, target: drawable.texture, params: params)
+            drawable.addPresentedHandler { presented($0.presentedTime) }
+            buffer.present(drawable)
+        }
         let first = !announced
         announced = true
         let mine = activeGeneration
@@ -255,33 +327,33 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         buffer.commit()
     }
 
-    /// Numbers only, never pixels: how much of the live screen reads as text.
-    func diagnostics() -> [String: Any] {
-        var out: [String: Any] = ["windowVisible": window.isVisible, "textLayerVisible": !metal.isHidden,
-                                  "capturing": stream != nil, "gammaLevel": gamma.level,
-                                  "gammaReadback": Gamma.read(displayID)?.r.max() ?? -1]
+    private static func seconds(_ ticks: UInt64) -> Double {
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        return Double(ticks) * Double(base.numer) / Double(base.denom) / 1e9
+    }
+
+    // MARK: Tests
+
+    var showsText: Bool { !metal.isHidden && (stream != nil || activeOffscreen != 0) }
+    var analysis: (gpu: Double, cpu: Double) { queue.sync { renderer?.analysis ?? (0, 0) } }
+    var currentParams: ShadeParams { queue.sync { params } }
+    func frameCount() -> Int { timingLock.lock(); defer { timingLock.unlock() }; return delays.count }
+    func skippedFrames() -> Int { captureQueue.sync { skipped } }
+    func resetTiming() { timingLock.lock(); delays = []; timingLock.unlock() }
+
+    /// Frames per second, and the median time from screen to shaded screen.
+    func timing() -> (fps: Double, latency: Double) {
+        timingLock.lock(); defer { timingLock.unlock() }
+        guard delays.count > 2, let a = delays.first?.at, let b = delays.last?.at, b > a else { return (0, 1) }
+        return (Double(delays.count - 1) / (b - a), delays.map(\.delay).sorted()[delays.count / 2])
+    }
+
+    /// The last off-screen result, with the settings it was drawn with.
+    func result() -> (image: Offline.Image, params: ShadeParams)? {
         queue.sync {
-            out["framesDrawn"] = framesDrawn
-            out["shade"] = params.shade
-            guard let renderer, let frame, let source = CVMetalTextureGetTexture(frame.texture) else { return }
-            let d = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: TextRenderer.format, width: source.width, height: source.height, mipmapped: false)
-            d.usage = .renderTarget
-            d.storageMode = .shared
-            guard let target = renderer.device.makeTexture(descriptor: d),
-                  let buffer = renderer.queue.makeCommandBuffer() else { return }
-            renderer.encode(buffer, source: source, target: target, params: params, reanalyze: true)
-            buffer.commit()
-            buffer.waitUntilCompleted()
-            var bytes = [UInt8](repeating: 0, count: source.width * source.height * 4)
-            target.getBytes(&bytes, bytesPerRow: source.width * 4,
-                            from: MTLRegionMake2D(0, 0, source.width, source.height), mipmapLevel: 0)
-            let plainAlpha = Int((params.shade * 255).rounded())
-            var lit = 0
-            for i in stride(from: 3, to: bytes.count, by: 4) where abs(Int(bytes[i]) - plainAlpha) > 2 { lit += 1 }
-            out["textPixelPercent"] = Double(lit) * 400 / Double(bytes.count)
-            out["gpuMs"] = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
+            guard let renderer, let t = offscreenTarget, let image = Offline.read(t, renderer.queue) else { return nil }
+            return (image, params)
         }
-        return out
     }
 }

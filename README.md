@@ -1,12 +1,13 @@
-# Inkglow
+# Owlshade
 
 A macOS menu bar app that dims the screen below its minimum brightness and keeps text readable while it does.
 
-Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Inkglow finds the text and lights only that, so the rest of the screen can go all the way to black.
+Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Owlshade tells backgrounds, pictures and text apart and gives each its own brightness: at 100% darkness a page is nearly black, its text is bright, and photos and icons stay visible.
 
-- **Shade:** a click-through black overlay on every display, Space and full-screen app.
-- **Brighten text:** light text shows through the shade. Dark text on a light page is redrawn as light text once the page is dark enough.
-- **Contrast:** gives dim grey text an extra lift.
+- **Shade:** covers every display, Space and full-screen app.
+- **Brighten text:** light text stays bright. Dark text on a light page is redrawn as light text once the page is dark enough.
+- **Borders and lines:** lights up dividers, title bars and panel edges, so windows keep their structure in the dark. 0% turns it off.
+- **Chalkboard:** a black and white mode, with chalk text on a black board.
 - **Per display:** set each display's darkness separately, or 0% to leave one alone.
 - **Schedule and pause:** turn on and off at set times, or pause for five minutes.
 - **Pointer:** optionally dim the mouse pointer along with everything else.
@@ -21,12 +22,12 @@ make install
 ```
 
 ```bash
-open /Applications/Inkglow.app
+open /Applications/Owlshade.app
 ```
 
-Text boost needs Screen Recording permission: allow Inkglow in System Settings > Privacy & Security, then relaunch it. Frames are processed on the GPU and never saved or sent anywhere. Without permission, Inkglow works as a plain shade.
+Text boost needs Screen Recording permission: allow Owlshade in System Settings > Privacy & Security, then relaunch it. Frames are processed on the GPU and never saved or sent anywhere. Without permission, Owlshade works as a plain shade.
 
-Local builds are signed ad hoc, so each rebuild needs the permission again. If the switch is already on but text boost says it needs permission, run `tccutil reset ScreenCapture app.inkglow.Inkglow` and relaunch. `make install SIGN="<your signing identity>"` avoids that.
+The first build creates a self-signed certificate in its own keychain, `~/Library/Keychains/owlshade-signing.keychain-db`, and signs every build with it. That is why the permission survives rebuilds. The certificate isn't trusted for anything else. Because its password is in `scripts/`, software already running as you could use it to sign something as Owlshade; delete the keychain if you'd rather approve each build.
 
 ## Shortcuts
 
@@ -38,27 +39,27 @@ These are the defaults, all with Control + Option + Command. Change them under M
 | Left / Right | Dimmer / brighter text |
 | 0 | Shade on or off |
 | T | Text boost on or off |
+| B | Chalkboard on or off |
 | P | Pause for five minutes, or resume |
 
 If the screen is ever too dark to use, press Control + Option + Command + 0. The settings panel always opens above the shade.
 
 ## How it works
 
-ScreenCaptureKit captures the screen without Inkglow's own windows. A Metal shader estimates the background colour around each 16-pixel tile, then marks pixels that stand out from it and have background on two opposite sides: thin strokes. The overlay is transparent, so the real screen stays visible underneath with no added delay. If capture stops, the plain shade takes over.
+ScreenCaptureKit captures the screen without Owlshade's own windows, and Metal redraws it. Each frame is summarised in 16-pixel tiles. Tiles of one flat colour are joined up, and a large connected area is a background; anything smaller, such as an icon or a photo, is a picture. Text is thin strokes with flat colour on two opposite sides, and borders are straight edges between flat areas.
+
+Everything on screen comes from the same captured frame, so text and page move together when scrolling. If capture stops, a plain shade takes over.
 
 The shade lives in its own Space above all others, so it stays put in full-screen apps and while swiping between Spaces. This uses undocumented macOS calls, with a fallback if they ever disappear.
 
-macOS ignores clicks on permission dialogs, and hides App Store install buttons, while another window covers them. When one of those is showing, or you're picking a window to screenshot, Inkglow removes its window and dims through the display's colour table instead. Text boost returns when you're done.
+macOS ignores clicks on permission dialogs, and hides App Store install buttons, while another window covers them. When one of those is showing, or you're picking a window to screenshot, Owlshade removes its window and dims through the display's colour table instead. Text boost returns when you're done.
 
-This is stroke detection, not OCR, which is too slow to follow scrolling.
+This finds shapes rather than reading words, because OCR is too slow to follow scrolling.
 
 ## Limitations
 
-- Icons, thin lines and some detail in images are brightened too. Text over photos may not be.
-- The text mask runs slightly behind the screen, so text can ghost during fast scrolling.
-- Inkglow darkens the picture, not the backlight, so set the display itself to its lowest brightness first.
-- "Dim the pointer too" uses the display's colour table, so it may conflict with other apps that do, such as f.lux.
-- To use a keyboard's brightness keys on a Mac without a built-in display, first turn off the brightness shortcuts in System Settings > Keyboard > Keyboard Shortcuts > Display.
+- What you see is about a frame behind the real screen while text boost is on.
+- Text over photos is dimmed like the photo.
 - macOS shows its screen recording indicator while text boost is on, and may ask you to renew permission from time to time.
 - Protected video can't be captured, so it is only shaded.
 
@@ -68,10 +69,16 @@ This is stroke detection, not OCR, which is too slow to follow scrolling.
 make test
 ```
 
-This runs the real shader on a generated test card and checks the result. To try it on a screenshot:
+This runs the real shader on imitation screens in memory: a video site in dark and light mode, a desktop, an article and a three-panel app.
 
 ```bash
-dist/Inkglow.app/Contents/MacOS/Inkglow --render in.png out.png 0.95 0.6 0.5
+make ui-test
 ```
 
-The numbers are shade, text brightness and contrast, from 0 to 1.
+This also runs the real app off-screen, clicking its real controls and scrolling at 60 frames a second. Nothing appears on your display. It doesn't cover screen capture, full-screen apps or switching Spaces, which need a real screen.
+
+To try the shader on a screenshot, with darkness and text brightness from 0 to 1:
+
+```bash
+dist/Owlshade.app/Contents/MacOS/Owlshade --render in.png out.png 1 0.6
+```

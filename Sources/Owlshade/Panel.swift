@@ -59,25 +59,36 @@ struct PanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("Shade", $settings.enabled)
-            if settings.separateDisplays, model.displays.count > 1 {
-                ForEach(model.displays) { d in
-                    slider(d.name, Binding(get: { settings.darkness(for: d.id) },
-                                           set: { settings.displayDarkness[d.id] = $0 }))
-                }.disabled(!settings.enabled)
-            } else {
-                slider("Darkness", $settings.darkness).disabled(!settings.enabled)
-            }
-            if settings.enabled {
-                Button(pauseTitle) { model.togglePause() }
+            Group {
+                heading("Shade", $settings.enabled)
+                if settings.separateDisplays, model.displays.count > 1 {
+                    ForEach(model.displays) { d in
+                        slider(d.name, Binding(get: { settings.darkness(for: d.id) },
+                                               set: { settings.displayDarkness[d.id] = $0 }))
+                    }.disabled(!settings.enabled)
+                } else {
+                    slider("Darkness", $settings.darkness)
+                        .disabled(!settings.enabled || settings.chalkboard)
+                }
+                if settings.enabled {
+                    Button(pauseTitle) { model.togglePause() }.located("Pause")
+                }
             }
             Divider()
+            Toggle(isOn: $settings.chalkboard) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Chalkboard").font(.headline)
+                    Text("Draws the whole screen in chalk. Your own settings return when you turn it off.")
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.accessibilityLabel("Chalkboard").located("Chalkboard").disabled(!settings.enabled)
+            Divider()
             heading("Brighten text", $settings.textBoost)
-                .disabled(!settings.enabled)
+                .disabled(!settings.enabled || settings.chalkboard)
             Group {
                 slider("Text brightness", $settings.textLevel)
-                slider("Contrast", $settings.contrast)
-            }.disabled(!settings.enabled || !settings.textBoost)
+                slider("Borders and lines", $settings.borderLevel)
+            }.disabled(!settings.enabled || !settings.textBoost || settings.chalkboard)
             notices
             Divider()
             Button {
@@ -86,7 +97,7 @@ struct PanelView: View {
             } label: {
                 Label(model.showsMore ? "Fewer options" : "More options",
                       systemImage: model.showsMore ? "chevron.up" : "chevron.down")
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).located("More options")
             Group { // a builder takes ten views at most
                 if model.showsMore { more }
                 HStack {
@@ -103,7 +114,7 @@ struct PanelView: View {
     private func heading(_ title: String, _ on: Binding<Bool>) -> some View {
         Toggle(isOn: on) {
             Text(title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-        }
+        }.located(title)
     }
 
     private var pauseTitle: String {
@@ -116,7 +127,7 @@ struct PanelView: View {
             Text("Using a simpler shade while a system dialog, screenshot or the App Store is open.")
                 .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        if let status = model.status, settings.enabled, settings.textBoost {
+        if let status = model.status, settings.enabled, settings.textBoost || settings.chalkboard {
             Text(status).font(.callout).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             if status == Overlay.permissionMessage {
                 HStack {
@@ -142,7 +153,7 @@ struct PanelView: View {
             if model.displays.count > 1 {
                 Toggle("Set each display separately", isOn: $settings.separateDisplays)
             }
-            Toggle("Dim the pointer too", isOn: $settings.dimPointer)
+            Toggle("Dim the pointer too", isOn: $settings.dimPointer).located("Dim the pointer too")
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
             Toggle("Turn on and off by schedule", isOn: $settings.schedule)
             if settings.schedule {
@@ -154,7 +165,7 @@ struct PanelView: View {
             HStack {
                 Text("Shortcuts").font(.headline)
                 Spacer()
-                Button("Reset") { model.stopRecording(); settings.resetShortcuts() }
+                Button("Reset") { model.stopRecording(); settings.resetShortcuts() }.located("Reset")
             }.padding(.top, 4)
             ForEach(Action.allCases) { action in
                 HStack {
@@ -163,6 +174,7 @@ struct PanelView: View {
                     Button(model.recording == action ? "Press keys…" : settings.shortcut(action)?.label ?? "None") {
                         model.record(action, into: settings)
                     }.accessibilityLabel("Change shortcut for \(action.title)")
+                        .located("Shortcut " + action.title)
                 }
             }
             Text(model.shortcutWarning ?? "Click a shortcut, then press the new keys. Delete clears it, Esc cancels.")
@@ -192,7 +204,25 @@ struct PanelView: View {
                 Spacer()
                 Text("\(Int((value.wrappedValue * 100).rounded()))%").monospacedDigit().foregroundColor(.secondary)
             }
-            Slider(value: value, in: 0...1).accessibilityLabel(name)
+            Slider(value: value, in: 0...1).accessibilityLabel(name).located(name)
+        }
+    }
+}
+
+/// Where each control is, so the UI test can click it.
+enum ControlMap { static var frames: [String: CGRect] = [:] }
+
+private extension View {
+    @ViewBuilder func located(_ name: String) -> some View {
+        if UITest.folder == nil {
+            self
+        } else {
+            background(GeometryReader { g in
+                let frame = g.frame(in: .global)
+                Color.clear
+                    .onAppear { ControlMap.frames[name] = frame }
+                    .onChange(of: frame) { ControlMap.frames[name] = $0 }
+            })
         }
     }
 }

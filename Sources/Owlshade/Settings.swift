@@ -48,7 +48,7 @@ struct Shortcut: Codable, Equatable {
 }
 
 enum Action: String, CaseIterable, Identifiable {
-    case darker, lighter, brighterText, dimmerText, toggleShade, toggleText, pause
+    case darker, lighter, brighterText, dimmerText, toggleShade, toggleText, chalkboard, pause
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -58,6 +58,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .dimmerText: return "Dimmer text"
         case .toggleShade: return "Shade on/off"
         case .toggleText: return "Brighten text on/off"
+        case .chalkboard: return "Chalkboard on/off"
         case .pause: return "Pause 5 minutes"
         }
     }
@@ -69,14 +70,15 @@ enum Action: String, CaseIterable, Identifiable {
         case .dimmerText: return Shortcut(kVK_LeftArrow, "←")
         case .toggleShade: return Shortcut(kVK_ANSI_0, "0")
         case .toggleText: return Shortcut(kVK_ANSI_T, "T")
+        case .chalkboard: return Shortcut(kVK_ANSI_B, "B")
         case .pause: return Shortcut(kVK_ANSI_P, "P")
         }
     }
 }
 
 final class Settings: ObservableObject {
-    static let shared = Settings(store: Diagnose.path == nil
-        ? .standard : UserDefaults(suiteName: "app.inkglow.diagnose")!)
+    static let shared = Settings(store: UITest.folder == nil
+        ? .standard : UserDefaults(suiteName: "app.owlshade.uitest")!)
     private let store: UserDefaults
     /// Called on the main thread after any change.
     var onChange: () -> Void = {}
@@ -86,7 +88,8 @@ final class Settings: ObservableObject {
     @Published var darkness: Double { didSet { save("darkness", darkness) } }
     @Published var textBoost: Bool { didSet { save("textBoost", textBoost) } }
     @Published var textLevel: Double { didSet { save("textLevel", textLevel) } }
-    @Published var contrast: Double { didSet { save("contrast", contrast) } }
+    @Published var borderLevel: Double { didSet { save("borderLevel", borderLevel) } }
+    @Published var chalkboard: Bool { didSet { save("chalkboard", chalkboard) } }
     @Published var dimPointer: Bool { didSet { save("dimPointer", dimPointer) } }
     @Published var separateDisplays: Bool { didSet { save("separateDisplays", separateDisplays) } }
     @Published var displayDarkness: [String: Double] { didSet { save("displayDarkness", displayDarkness) } }
@@ -104,13 +107,14 @@ final class Settings: ObservableObject {
 
     init(store: UserDefaults) {
         self.store = store
-        store.register(defaults: ["enabled": true, "darkness": 0.3, "textBoost": true, "textLevel": 0.6,
-                                  "contrast": 0.5, "scheduleStart": 20 * 60, "scheduleEnd": 7 * 60])
+        store.register(defaults: ["enabled": true, "darkness": 0.3, "textBoost": true, "textLevel": 0.6, "borderLevel": 0.2,
+                                  "scheduleStart": 20 * 60, "scheduleEnd": 7 * 60])
         enabled = store.bool(forKey: "enabled")
         darkness = store.double(forKey: "darkness")
         textBoost = store.bool(forKey: "textBoost")
         textLevel = store.double(forKey: "textLevel")
-        contrast = store.double(forKey: "contrast")
+        chalkboard = store.bool(forKey: "chalkboard")
+        borderLevel = store.double(forKey: "borderLevel")
         dimPointer = store.bool(forKey: "dimPointer")
         separateDisplays = store.bool(forKey: "separateDisplays")
         displayDarkness = store.dictionary(forKey: "displayDarkness") as? [String: Double] ?? [:]
@@ -171,12 +175,18 @@ struct Look: Equatable {
     var params: ShadeParams     // overlay with text boost
     var showsWindow: Bool
 
-    static let off = Look(gamma: 1, plain: 0, params: ShadeParams(shade: 0, textLevel: 1, contrast: 0), showsWindow: false)
+    static let off = Look(gamma: 1, plain: 0, params: ShadeParams(background: 1, picture: 1, text: 1), showsWindow: false)
 
-    /// Eased so the slider keeps fine control at the dark end.
-    static func opacity(_ darkness: Double) -> Double { 1 - pow(1 - min(max(darkness, 0), 1), 1.6) }
-    /// Without text boost a sliver of light remains, so the screen is never lost.
-    static let plainLimit = 0.99
+    /// Eased so the slider keeps fine control at the dark end. Even at 100% a
+    /// little light remains: with text boost pictures are lit separately, and
+    /// without it everything shares one level, so that floor is higher.
+    static func light(_ darkness: Double, floor: Double) -> Double {
+        floor + (1 - floor) * pow(1 - min(max(darkness, 0), 1), 1.6)
+    }
+    static let backgroundFloor = 0.03
+    static let plainFloor = 0.08
+    /// Soft enough to read for hours, bright enough to survive the grain.
+    static let chalkText = 0.68, chalkBorder = 0.4
     /// System dialogs and the settings panel must stay readable.
     static let readable = 0.35
 
@@ -184,27 +194,33 @@ struct Look: Equatable {
         self.gamma = gamma; self.plain = plain; self.params = params; self.showsWindow = showsWindow
     }
 
-    init(darkness: Double, textBoost: Bool, textLevel: Double, contrast: Double,
+    init(darkness: Double, textBoost: Bool, textLevel: Double, borderLevel: Double = 0, chalkboard: Bool = false,
          dimPointer: Bool, clearScreen: Bool, panelOpen: Bool) {
-        let shade = Self.opacity(darkness)
-        guard shade > 0.001 else { self = .off; return }
-        let plainLight = 1 - min(shade, Self.plainLimit)
+        // The preset brings its own levels and leaves the user's settings alone.
+        let chalk = chalkboard
+        let textBoost = textBoost || chalk
+        let textLevel = chalk ? Self.chalkText : textLevel, borderLevel = chalk ? Self.chalkBorder : borderLevel
+        guard darkness > 0.001 || chalk else { self = .off; return }
+        let plainLight = Self.light(darkness, floor: Self.plainFloor)
         if clearScreen {
             self = .off
             gamma = Float(max(plainLight, Self.readable))
             return
         }
+        let background = chalk ? 0 : Self.light(darkness, floor: Self.backgroundFloor)
+        let picture = max(background, 0.15, textLevel * 0.6)
+        let text = max(textLevel, background)
         // Whatever the colour table takes away, the overlay gives back, so the
         // screen looks the same and only the pointer changes.
         var g = 1.0
         if dimPointer {
-            g = textBoost ? max(plainLight, textLevel) : plainLight
+            g = textBoost ? max(plainLight, picture, text, borderLevel) : plainLight
             if panelOpen { g = max(g, Self.readable) }
         }
         gamma = Float(g)
         plain = Float(1 - plainLight / g)
-        params = ShadeParams(shade: Float(max(0, 1 - (1 - shade) / g)),
-                             textLevel: Float(min(1, textLevel / g)), contrast: Float(contrast))
+        params = ShadeParams(background: Float(background / g), picture: Float(picture / g), text: Float(text / g),
+                             border: Float(min(1, borderLevel / g)), chalk: chalk ? 1 : 0)
         showsWindow = true
     }
 }

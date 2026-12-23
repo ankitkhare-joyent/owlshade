@@ -16,6 +16,9 @@ final class HotKeys {
         }, 1, &spec, nil, nil)
     }
 
+    /// Runs what the shortcut with this number would, for the UI test.
+    static func simulate(_ id: Int) { actions[UInt32(id)]?() }
+
     func removeAll() {
         refs.forEach { UnregisterEventHotKey($0) }
         refs = []
@@ -23,13 +26,14 @@ final class HotKeys {
     }
 
     /// False if another app already owns the combination.
-    func add(_ shortcut: Shortcut, _ action: @escaping () -> Void) -> Bool {
+    func add(_ shortcut: Shortcut, register: Bool, _ action: @escaping () -> Void) -> Bool {
         let id = UInt32(Self.actions.count + 1)
+        Self.actions[id] = action
+        guard register else { return true }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(UInt32(shortcut.key), UInt32(shortcut.modifiers),
                                          EventHotKeyID(signature: 0x494E4B47, id: id),
                                          GetApplicationEventTarget(), 0, &ref)
-        Self.actions[id] = action
         guard status == noErr, let ref else { return false }
         refs.append(ref)
         return true
