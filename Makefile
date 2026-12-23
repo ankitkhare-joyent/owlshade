@@ -8,7 +8,9 @@ app: $(BIN)
 
 $(BIN): $(wildcard Sources/Owlshade/*.swift scripts/*)
 	mkdir -p $(APP)/Contents/MacOS
+	mkdir -p $(APP)/Contents/Resources
 	cp scripts/Info.plist $(APP)/Contents/Info.plist
+	cp scripts/AppIcon.icns $(APP)/Contents/Resources/
 	swiftc -O -swift-version 5 -target $(ARCH)-apple-macos13.0 Sources/Owlshade/*.swift -o $(BIN)
 	scripts/sign.sh $(APP)
 

@@ -48,7 +48,7 @@ struct Shortcut: Codable, Equatable {
 }
 
 enum Action: String, CaseIterable, Identifiable {
-    case darker, lighter, brighterText, dimmerText, toggleShade, toggleText, chalkboard, pause
+    case darker, lighter, brighterText, dimmerText, toggleShade, toggleText, chalkboard, pause, blackOut, faceLight
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -60,6 +60,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .toggleText: return "Brighten text on/off"
         case .chalkboard: return "Chalkboard on/off"
         case .pause: return "Pause 5 minutes"
+        case .blackOut: return "Black out this screen"
+        case .faceLight: return "Face light"
         }
     }
     var standard: Shortcut {
@@ -72,6 +74,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .toggleText: return Shortcut(kVK_ANSI_T, "T")
         case .chalkboard: return Shortcut(kVK_ANSI_B, "B")
         case .pause: return Shortcut(kVK_ANSI_P, "P")
+        case .blackOut: return Shortcut(kVK_ANSI_K, "K")
+        case .faceLight: return Shortcut(kVK_ANSI_L, "L")
         }
     }
 }
@@ -102,6 +106,15 @@ final class Settings: ObservableObject {
     /// Minutes after midnight.
     @Published var scheduleStart: Int { didSet { save("scheduleStart", scheduleStart) } }
     @Published var scheduleEnd: Int { didSet { save("scheduleEnd", scheduleEnd) } }
+    @Published var warmth: Double { didSet { save("warmth", warmth) } }
+    /// Follow sunset and sunrise instead of the set times.
+    @Published var scheduleSun: Bool { didSet { save("scheduleSun", scheduleSun) } }
+    /// The darker shortcut lowers the backlight before adding shade.
+    @Published var backlightFirst: Bool { didSet { save("backlightFirst", backlightFirst) } }
+    @Published var syncDisplays: Bool { didSet { save("syncDisplays", syncDisplays) } }
+    @Published var skipGames: Bool { didSet { save("skipGames", skipGames) } }
+    @Published var presets: [Preset] { didSet { saveList("presets", presets) } }
+    @Published var appRules: [AppRule] { didSet { saveList("appRules", appRules) } }
     /// Only changed shortcuts are stored; an empty label means "none".
     @Published private(set) var shortcuts: [String: Shortcut] {
         didSet {
@@ -130,6 +143,13 @@ final class Settings: ObservableObject {
         schedule = store.bool(forKey: "schedule")
         scheduleStart = store.integer(forKey: "scheduleStart")
         scheduleEnd = store.integer(forKey: "scheduleEnd")
+        warmth = store.double(forKey: "warmth")
+        scheduleSun = store.bool(forKey: "scheduleSun")
+        backlightFirst = store.bool(forKey: "backlightFirst")
+        syncDisplays = store.bool(forKey: "syncDisplays")
+        skipGames = store.bool(forKey: "skipGames")
+        presets = Self.list(store, "presets") ?? Preset.starters
+        appRules = Self.list(store, "appRules") ?? []
         shortcuts = store.data(forKey: "shortcuts")
             .flatMap { try? JSONDecoder().decode([String: Shortcut].self, from: $0) } ?? [:]
     }
@@ -137,6 +157,33 @@ final class Settings: ObservableObject {
     private func save(_ key: String, _ value: Any) {
         store.set(value, forKey: key)
         onChange()
+    }
+
+    private func saveList<T: Encodable>(_ key: String, _ value: T) {
+        if let data = try? JSONEncoder().encode(value) { save(key, data) }
+    }
+    private static func list<T: Decodable>(_ store: UserDefaults, _ key: String) -> T? {
+        store.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
+    /// The look the sliders describe. Setting it is how a preset is applied.
+    var levels: Levels {
+        get {
+            Levels(darkness: darkness, warmth: warmth, textBoost: textBoost, textLevel: textLevel, borders: borders,
+                   borderLevel: borderLevel, pictures: pictures, pictureLevel: pictureLevel, chalkboard: chalkboard)
+        }
+        set {
+            let notify = onChange
+            onChange = {} // one change, not nine
+            darkness = newValue.darkness; warmth = newValue.warmth
+            textBoost = newValue.textBoost; textLevel = newValue.textLevel
+            borders = newValue.borders; borderLevel = newValue.borderLevel
+            pictures = newValue.pictures; pictureLevel = newValue.pictureLevel
+            chalkboard = newValue.chalkboard
+            displayDarkness = [:]
+            onChange = notify
+            onChange()
+        }
     }
 
     func shortcut(_ action: Action) -> Shortcut? {
@@ -158,8 +205,7 @@ final class Settings: ObservableObject {
 
     func resetShortcuts() { shortcuts = [:] }
 
-    /// Whether anything but the plain shade is on, which needs to see the screen.
-    var redraws: Bool { textBoost || borders || pictures || chalkboard }
+    var redraws: Bool { levels.redraws }
 
     func darkness(for display: String) -> Double {
         separateDisplays ? displayDarkness[display] ?? darkness : darkness
@@ -171,6 +217,12 @@ final class Settings: ObservableObject {
         } else {
             darkness = min(1, max(0, darkness + by))
         }
+    }
+
+    func scheduleHours(_ date: Date = Date()) -> (start: Int, end: Int) {
+        guard scheduleSun, let here = Sun.here,
+              let sun = Sun.times(date, latitude: here.latitude, longitude: here.longitude) else { return (scheduleStart, scheduleEnd) }
+        return (sun.set, sun.rise)
     }
 
     /// Handles ranges that cross midnight. Equal times mean all day.

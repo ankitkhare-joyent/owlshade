@@ -101,7 +101,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func apply(_ look: Look, textBoost: Bool) {
+    func apply(_ look: Look, textBoost: Bool, warmth: Double = 0) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         plain.opacity = look.plain
@@ -123,19 +123,22 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
             window.orderOut(nil)
         }
         isShown = look.showsWindow
-        gamma.set(look.gamma)
+        gamma.set(look.gamma, warmth: Float(warmth))
 
         // Behind a system dialog the capture keeps running, so text returns at once.
         wantsText = textBoost && (look.showsWindow || (wantsText && look.gamma < 1))
         if wantsText { startCapture() } else { stopCapture() }
     }
 
+    var inScreenshots = false { didSet { Self.share(window, inScreenshots) } }
+    static func share(_ window: NSWindow, _ on: Bool) { window.sharingType = on ? .readOnly : .none }
+
     func close() {
         wantsText = false
         stopCapture()
         window.orderOut(nil)
         isShown = false
-        gamma.set(1)
+        gamma.set(1, warmth: 0)
     }
 
     // MARK: Capture

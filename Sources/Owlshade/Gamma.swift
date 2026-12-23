@@ -6,6 +6,8 @@ final class Gamma {
     private let display: CGDirectDisplayID
     private var original: (r: [Float], g: [Float], b: [Float])?
     private(set) var level: Float = 1
+    /// 0 is untouched, 1 about as warm as candlelight.
+    private(set) var warmth: Float = 0
 
     /// Off-screen tests track the level without touching the display.
     private let real: Bool
@@ -22,14 +24,16 @@ final class Gamma {
     }
 
     /// 1 is untouched. The display's own calibration is kept and scaled.
-    func set(_ wanted: Float) {
-        let new = min(max(wanted, 0.01), 1)
-        guard new != level else { return }
-        guard real else { level = new; return }
-        if level == 1 { original = Self.read(display) }
+    func set(_ wanted: Float, warmth wantedWarmth: Float? = nil) {
+        let new = min(max(wanted, 0.01), 1), warm = min(max(wantedWarmth ?? warmth, 0), 1)
+        guard new != level || warm != warmth else { return }
+        guard real else { level = new; warmth = warm; return }
+        if level == 1, warmth == 0 { original = Self.read(display) }
         guard let o = original else { return }
         level = new
+        warmth = warm
+        let green = new * (1 - 0.34 * warm), blue = new * (1 - 0.66 * warm)
         CGSetDisplayTransferByTable(display, UInt32(o.r.count),
-                                    o.r.map { $0 * new }, o.g.map { $0 * new }, o.b.map { $0 * new })
+                                    o.r.map { $0 * new }, o.g.map { $0 * green }, o.b.map { $0 * blue })
     }
 }

@@ -417,6 +417,28 @@ enum Offline {
             check("schedule \(start)-\(end) at \(minute)",
                   Settings.isInside(minute: minute, start: start, end: end) == want, want ? 1 : 0)
         }
+        // Sunrise and sunset, against published times (New York, 21 June and Sydney, 21 December 2026).
+        let noon = { (m: Int, d: Int, z: String) -> Date in
+            var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: z)!
+            return c.date(from: DateComponents(year: 2026, month: m, day: d, hour: 12))!
+        }
+        for (zone, m, d, rise, set) in [("America/New_York", 6, 21, 5 * 60 + 25, 20 * 60 + 31), ("Australia/Sydney", 12, 21, 5 * 60 + 41, 20 * 60 + 5)] {
+            let p = Sun.place(of: zone)
+            let t = p.flatMap { Sun.times(noon(m, d, zone), latitude: $0.latitude, longitude: $0.longitude, zone: TimeZone(identifier: zone)!) }
+            check("sunrise in \(zone)", abs((t?.rise ?? 0) - rise) <= 4, Double(t?.rise ?? 0))
+            check("sunset in \(zone)", abs((t?.set ?? 0) - set) <= 4, Double(t?.set ?? 0))
+        }
+        check("no sunset in the polar summer", Sun.times(noon(6, 21, "Europe/Oslo"), latitude: 78, longitude: 15) == nil, 0)
+        // Monitor commands, as the DDC/CI standard spells them.
+        check("monitor command to set brightness to 50", Hardware.DDC.setPacket(0x10, 50) == [0x84, 0x03, 0x10, 0, 50, 0x9A], 0)
+        check("monitor command to read brightness", Hardware.DDC.getPacket(0x10) == [0x82, 0x01, 0x10, 0xFD], 0)
+        let reply: [UInt8] = [0x6E, 0x88, 0x02, 0, 0x10, 0, 0, 100, 0, 50, 0xF2]
+        let level = Hardware.DDC.parse(reply, 0x10)
+        check("monitor reply is understood", level?.now == 50 && level?.top == 100, Double(level?.now ?? -1))
+        check("garbled monitor reply is ignored", Hardware.DDC.parse(Array(reply.dropLast()) + [0], 0x10) == nil, 0)
+        let a = Levels(darkness: 0.2), b = Levels(darkness: 1, warmth: 0.8)
+        let steps = stride(from: 0.0, through: 1, by: 0.1).map { a.faded(to: b, $0).darkness }
+        check("fades run evenly from start to end", steps.first == 0.2 && steps.last == 1 && zip(steps, steps.dropFirst()).allSatisfy { $0 < $1 }, steps[5])
         func look(_ d: Double, text: Bool, pointer: Bool, clear: Bool = false, panel: Bool = false) -> Look {
             Look(darkness: d, textBoost: text, textLevel: 0.6, borderLevel: 0.2, dimPointer: pointer,
                  clearScreen: clear, panelOpen: panel)

@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="Owlshade icon: a sleepy owl">
+
 # Owlshade
 
 A macOS menu bar app that dims the screen below its minimum brightness and keeps text readable while it does.
@@ -11,8 +13,15 @@ Ordinary dimmers darken text and background together, so the lowest usable setti
 - **Screenshots:** leave the shade out, unless you turn on "Show the shade in screenshots".
 - **Chalkboard:** a one-click preset that draws the whole screen in chalk on a blackboard. Your own settings return when you turn it off.
 - **Codes still scan:** QR codes, barcodes and similar are shown evenly dimmed, never inverted or drawn in chalk.
+- **Warmth:** tints the screen towards candlelight.
+- **Screen brightness:** the display's real backlight, in the same panel. The shortcuts can lower it first and add shade after.
+- **Presets:** save a look and return to it with one click. Reading and Night are included.
+- **Apps:** use a preset, or no shade, while a chosen app is in front. Games can be left alone automatically.
+- **Black out:** turns one screen fully black until you click it.
+- **Face light:** rings the screen in warm white for video calls.
+- **External monitors:** brightness, contrast and volume over DDC/CI, and brightness that follows the built-in display. See Limitations.
 - **Per display:** set each display's darkness separately, or 0% to leave one alone.
-- **Schedule and pause:** turn on and off at set times, or pause for five minutes.
+- **Schedule and pause:** turn on and off at set times or from sunset to sunrise, or pause for five minutes.
 - **Pointer:** optionally dim the mouse pointer along with everything else.
 - **Shortcuts:** all can be changed, and F-keys work on their own.
 
@@ -44,8 +53,10 @@ These are the defaults, all with Control + Option + Command. Change them under M
 | T | Text boost on or off |
 | B | Chalkboard on or off |
 | P | Pause for five minutes, or resume |
+| K | Black out the screen under the pointer |
+| L | Face light on or off |
 
-If the screen is ever too dark to use, press Control + Option + Command + 0. The settings panel always opens above the shade.
+If the screen is ever too dark to use, press Control + Option + Command + 0, which also ends a blackout. The settings panel always opens above the shade.
 
 ## How it works
 
@@ -61,8 +72,12 @@ macOS ignores clicks on permission dialogs, and hides App Store install buttons,
 
 This finds shapes rather than reading words, because OCR is too slow to follow scrolling.
 
+Sunset and sunrise are worked out from your time zone's main city, so no location permission is needed. The backlight is set through undocumented macOS calls, and monitors through DDC/CI commands on Apple silicon.
+
 ## Limitations
 
+- Monitor control (DDC/CI) has only been tested against the protocol, not on a real monitor. It needs Apple silicon, and many docks and HDMI ports don't pass the commands on. Monitors without it are still shaded.
+- A game is recognised by the category its maker gave it.
 - What you see is about a frame behind the real screen while text boost is on.
 - Over photos, only crisp white text is brightened; other text is dimmed like the photo.
 - Barcodes other than QR codes take about half a second to be recognised, or up to two seconds while something on screen keeps moving.
@@ -82,6 +97,8 @@ make ui-test
 ```
 
 This also runs the real app off-screen, clicking its real controls and scrolling at 60 frames a second. Nothing appears on your display. It measures frame rate, delay and processor load too. It doesn't cover screen capture, full-screen apps or switching Spaces, which need a real screen.
+
+To redraw the app icon after changing `scripts/icon.swift`, run `scripts/icon.sh`.
 
 ```bash
 make real-sites

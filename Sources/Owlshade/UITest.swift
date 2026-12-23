@@ -174,18 +174,69 @@ final class UITest {
         check("Pause clears the screen", app.model.pausedUntil != nil && !overlay.isShown)
         await click("Pause")
         check("Resume dims again", app.model.pausedUntil == nil && overlay.isShown)
+        await drag("Warmth", to: 0.5)
+        check("Warmth slider tints the screen", abs(s.warmth - 0.5) < 0.08 && abs(overlay.gamma.warmth - Float(s.warmth)) < 0.01, overlay.gamma.warmth)
+        await drag("Screen brightness", to: 0.5)
+        check("Screen brightness slider", abs((app.hardware[overlay.key]?.values[.brightness] ?? 0) - 0.5) < 0.08)
+        let own = s.levels
+        await click("Edit presets")
+        await wait(0.3)
+        await click("Save Current")
+        check("saves a preset", s.presets.last?.name == "Preset 1" && s.presets.last?.levels == own)
+        await wait(0.3)
+        await click("Preset Night")
+        check("applies a preset", s.levels == Preset.starters[1].levels && abs(overlay.gamma.warmth - 0.7) < 0.01, s.darkness)
+        await click("Preset Preset 1")
+        check("returns to the saved preset", s.levels == own)
+        await click("Edit presets")
+        await wait(0.3)
+        await click("Preset Preset 1")
+        check("deletes a preset", s.presets.count == 2 && s.levels == own)
+        await click("Edit presets")
+        await wait(0.3)
+        await click("Edit presets")
+        await click("Brighten pictures")
+        await wait(0.3)
+        picture("panel-full")
+        fits("main") // with everything open
+        await click("Brighten pictures")
+        await click("Edit presets")
+        await wait(0.3)
         await click("More options")
         await wait(0.4)
         check("More options opens", app.model.showsMore)
         picture("panel-more")
+        fits("more")
         await click("Show the shade in screenshots")
-        check("Show the shade in screenshots", s.inScreenshots && overlay.window.sharingType == .readOnly)
+        check("Show the shade in screenshots", s.inScreenshots && overlay.inScreenshots)
+        // AppKit's own answer goes stale, so ask the window server, using the panel's window.
+        func shared(_ on: Bool) -> Bool {
+            Overlay.share(window, on)
+            let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window.windowNumber)) as? [[String: Any]]
+            return (info?.first?[kCGWindowSharingState as String] as? Int).map { $0 > 0 } == on
+        }
+        check("macOS hides and shows a window in screenshots", shared(false) && shared(true))
         await click("Show the shade in screenshots")
-        check("Hide the shade from screenshots", !s.inScreenshots && overlay.window.sharingType == .none)
+        check("Hide the shade from screenshots", !s.inScreenshots && !overlay.inScreenshots)
         await click("Dim the pointer too")
         check("Dim the pointer too", s.dimPointer && overlay.gamma.level < 1, overlay.gamma.level)
         await click("Dim the pointer too")
         check("Dim the pointer off", !s.dimPointer && overlay.gamma.level == 1, overlay.gamma.level)
+        await click("Shortcuts lower the backlight first")
+        check("backlight-first switch", s.backlightFirst)
+        s.backlightFirst = false
+        await click("No shade in games")
+        check("No shade in games switch", s.skipGames)
+        await click("Black Out Screen")
+        check("Black Out covers the screen and lowers the backlight",
+              app.covers[overlay.key]?.kind == .black && app.hardware[overlay.key]?.values[.brightness] == 0)
+        app.toggleCover(.black, on: overlay.key)
+        check("the backlight returns afterwards", app.covers.isEmpty && abs((app.hardware[overlay.key]?.values[.brightness] ?? 0) - 0.5) < 0.1,
+              app.hardware[overlay.key]?.values[.brightness] ?? -1)
+        await click("Shortcuts")
+        await wait(0.3)
+        picture("panel-shortcuts")
+        fits("shortcuts")
         await click("Shortcut Darker")
         check("shortcut recorder starts", app.model.recording == .darker, app.model.recording?.rawValue ?? "none")
         key(UInt16(kVK_F1), "")
@@ -203,6 +254,43 @@ final class UITest {
         HotKeys.simulate(Action.allCases.firstIndex(of: .toggleShade)! + 1)
         check("Shade shortcut", !s.enabled)
         HotKeys.simulate(Action.allCases.firstIndex(of: .toggleShade)! + 1)
+
+        // What each app in front gets.
+        await wait(0.4)
+        s.appRules = [AppRule(id: "test.player", name: "Player", preset: nil), AppRule(id: "test.editor", name: "Editor", preset: "night")]
+        let mine = s.levels
+        app.front = .init(id: "test.player", name: "Player", isGame: false)
+        await wait(0.1)
+        check("the shade eases away", overlay.isShown)
+        await wait(0.3)
+        check("an app can be left alone", !overlay.isShown && overlay.gamma.warmth == 0 && app.model.ruleNotice != nil)
+        app.front = .init(id: "test.editor", name: "Editor", isGame: false)
+        await wait(0.4)
+        check("an app can have its own preset", overlay.isShown && abs(overlay.gamma.warmth - 0.7) < 0.01 && s.levels == mine)
+        app.front = .init(id: "test.game", name: "Game", isGame: true)
+        await wait(0.4)
+        check("games are left alone when asked", !overlay.isShown)
+        s.skipGames = false
+        app.front = .init(id: "test.other", name: "Other", isGame: false)
+        await wait(0.4)
+        check("other apps get the usual look", overlay.isShown && app.model.ruleNotice == nil)
+
+        // One scale: shade first on the way up, backlight first on the way down.
+        s.darkness = 0
+        s.backlightFirst = true
+        app.setHardware(overlay.key, .brightness, 0.05)
+        func run(_ a: Action) { HotKeys.simulate(Action.allCases.firstIndex(of: a)! + 1) }
+        run(.darker)
+        check("darker empties the backlight first", app.hardware[overlay.key]?.values[.brightness] == 0 && s.darkness == 0)
+        run(.darker)
+        check("then adds shade", s.darkness > 0, s.darkness)
+        run(.lighter); run(.lighter)
+        check("lighter goes back the same way", s.darkness < 0.001 && (app.hardware[overlay.key]?.values[.brightness] ?? 0) > 0)
+        run(.faceLight)
+        check("Face light shortcut", app.covers[overlay.key]?.kind == .light && app.hardware[overlay.key]?.values[.brightness] == 1)
+        run(.toggleShade)
+        check("the shade shortcut ends any cover", app.covers.isEmpty && s.enabled)
+        s.darkness = 0.7; s.warmth = 0
 
         app.forceClearScreen = true
         await wait(0.2)
@@ -222,6 +310,12 @@ final class UITest {
     }
 
     // MARK: Driving the panel
+
+    /// A MacBook Air leaves about 680 points under its menu bar.
+    private func fits(_ page: String) {
+        let h = view?.bounds.height ?? 0
+        check("the \(page) page fits on a small screen", h > 0 && h < 665, h)
+    }
 
     private var panel: NSWindow? { window }
     private var view: NSView? { window.contentViewController?.view }
