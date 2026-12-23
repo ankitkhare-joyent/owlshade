@@ -14,7 +14,7 @@
 
 1. **Download** with the button above and open the file. Drag the owl onto **Applications**.
 2. **Open Owlshade** from Applications. The first time, your Mac says it wasn't opened. Click **Done**.
-3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
+3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. After that it opens normally.
 4. The Owlshade panel opens. Click **Allow…** so it can brighten text, turn on Owlshade in the list, then click **Relaunch**.
 
 Owlshade lives in the menu bar at the top of the screen: click the owl to change anything. Too dark? Press **Control + Option + Command + 0**.
@@ -24,7 +24,7 @@ Owlshade lives in the menu bar at the top of the screen: click the owl to change
 
 Apple shows it for every app whose maker doesn't pay for a developer account. Owlshade is free and all of its code is on this page, so anyone can check it or build it themselves. If there is no Open Anyway button, try opening Owlshade once more and look again; on a work or school Mac, it may be blocked by your organisation.
 
-To update, download it again and replace the old copy. To remove it, quit it from its panel and drag it to the Trash.
+To update, download it again, replace the old copy and click Open Anyway once more. Your settings stay. To remove it, quit it from its panel and drag it to the Trash.
 
 </details>
 
