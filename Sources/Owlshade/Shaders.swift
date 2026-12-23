@@ -14,6 +14,7 @@ using namespace metal;
 constant int TILE = 16;
 constant int BINS = 64;
 constant int CELL = 8;
+constant int MARKS = 256, CODES = 16;
 
 struct Params {
     float background;  // brightness of each kind of pixel, 0...1
@@ -207,6 +208,70 @@ kernel void findCores(Tex src [[texture(0)]],
     cores[cell.y * grid.x + cell.x] = plain ? float4(c, 1) : inside ? float4(c, 2) : main.a > 0.5 ? float4(main.rgb, 1) : float4(0);
 }
 
+// Sums up lines of pixels between the centres of neighbouring tiles, see PageMap.
+kernel void traceLines(Tex src [[texture(0)]], device uchar4 *out [[buffer(0)]],
+                       uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
+    int2 size = int2(src.get_width(), src.get_height()), p = int2(cell) * TILE + TILE / 2;
+    device uchar4 *o = out + (cell.y * grid.x + cell.x) * 32;
+    for (int way = 0; way < 2; way++) for (int k = 0; k < 8; k++) {
+        int2 along = way ? int2(0, 2) : int2(2, 0), q = p + (way ? int2(1, 0) : int2(0, 1)) * (k * 2 - TILE / 2 + 1);
+        float3 low = float3(1), high = float3(0);
+        if (any(q >= size)) { low = float3(0); high = float3(1); }
+        for (int s = 0; s <= TILE / 2 && all(q < size); s++, q += along) {
+            float3 c = src.read(uint2(q)).rgb;
+            low = min(low, c); high = max(high, c);
+        }
+        o[(way * 8 + k) * 2] = uchar4(uchar3(rint(low * 255)), 0);
+        o[(way * 8 + k) * 2 + 1] = uchar4(uchar3(rint(high * 255)), 0);
+    }
+}
+
+// Finds the corner marks of QR codes, which cross-section as 1:1:3:1:1 stripes
+// both ways. Works for any colours, sizes and light-on-dark codes; see Codes.swift.
+struct Marks { atomic_uint count; packed_float3 at[MARKS]; }; // x, y, module size
+static float stripes(Tex src, int2 p, float3 c, int2 along, int step, int most, int slack) {
+    int2 size = int2(src.get_width(), src.get_height());
+    int core = 1, off = 0, thin[4];
+    for (int s = 0; s < 2; s++) {
+        int2 q = p, way = along * step * (s ? 1 : -1);
+        for (int stripe = 0; stripe < 3; stripe++) {
+            int n = 0, limit = stripe ? most : most * 3;
+            for (;; n++) {
+                q += way;
+                bool out = any(q < 0) || any(q >= size);
+                if (out && stripe < 2) return 0;
+                if (out || (apart(src.read(uint2(q)).rgb, c) > 0.3) != (stripe == 1)) break;
+                if (n > limit) return 0;
+            }
+            if (stripe == 0) { core += n; off += s ? n : -n; } else thin[s * 2 + stripe - 1] = n + 1;
+        }
+    }
+    if (abs(off) > slack) return 0; // one hit near the middle is enough
+    float m = float(core + thin[0] + thin[1] + thin[2] + thin[3]) / 7;
+    if (m * step < 1.7 || abs(core - 3 * m) > max(1.2, m * 0.7)) return 0;
+    for (int i = 0; i < 4; i++) if (abs(thin[i] - m) > max(1.2, m * 0.5)) return 0;
+    return m * step;
+}
+kernel void findMarks(Tex src [[texture(0)]],
+                      const device float4 *tiles [[buffer(0)]],
+                      device Marks &marks [[buffer(1)]],
+                      constant int &spacing [[buffer(2)]], // between the spots tried
+                      uint2 cell [[thread_position_in_grid]]) {
+    int2 size = int2(src.get_width(), src.get_height()), p = int2(cell) * spacing + spacing / 2;
+    if (any(p >= size)) return;
+    bool large = spacing > 8;
+    int2 grid = (size + TILE - 1) / TILE, t = p / TILE;
+    if (!large && tiles[t.y * grid.x + t.x].a > 0.9) return; // nothing drawn here
+    float3 c = src.read(uint2(p)).rgb;
+    int step = large ? 4 : 1, most = large ? 16 : 20;
+    float across = stripes(src, p, c, int2(1, 0), step, most, spacing / step + 1);
+    if (across == 0 || (large && across < 16)) return;
+    float down = stripes(src, p, c, int2(0, 1), step, most, spacing / step + 1);
+    if (down == 0 || abs(across - down) > max(across, down) * 0.35) return;
+    uint i = atomic_fetch_add_explicit(&marks.count, 1, memory_order_relaxed);
+    if (i < MARKS) marks.at[i] = float3(float2(p), (across + down) / 2);
+}
+
 // Marks the cells within reach of any shape (1), so text elsewhere needn't
 // search, and those well inside a photo (2), which need no closer look at all.
 kernel void spreadAcross(const device float4 *cores [[buffer(0)]], device uchar *out [[buffer(1)]],
@@ -244,20 +309,21 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device float4 *c
         if (e > d) { d = e; c = q; from = p + beside[i]; }
     }
     float same = min(0.35, d * 0.5), clear = min(0.2, d * 0.5);
+    int tried = 0;
     // Nearest cells first: inside a shape the search ends at once.
     for (int ring = 0; ring <= 4; ring++) for (int y = -ring; y <= ring; y++)
         for (int x = -ring; x <= ring; x += (abs(y) == ring || ring == 0) ? 1 : 2 * ring) {
             int2 g = home + int2(x, y);
-            if (any(g < 0) || any(g >= grid)) continue;
+            int2 away = g * CELL + CELL / 2 - p;
+            if (any(g < 0) || any(g >= grid) || away.x * away.x + away.y * away.y > 30 * 30) continue;
             float4 core = cores[g.y * grid.x + g.x];
             if (core.a == 0 || (!paper && core.a < 0.75) || (core.a < 1.5 && apart(core.rgb, c) >= same)) continue;
-            int2 away = g * CELL + CELL / 2 - p;
-            if (away.x * away.x + away.y * away.y > 30 * 30) continue;
             // It only counts if no background lies in between.
             bool joined = true;
             for (int i = 1; i <= 5 && joined; i++)
                 joined = apart(src.read(uint2(clamp(from + away * i / 6, int2(0), size - 1))).rgb, bg) > clear;
             if (joined) return true;
+            if (++tried == 8) return false;
         }
     return false;
 }
@@ -377,6 +443,13 @@ static float sketch(Tex src, int2 p, float level, bool outlined) {
     return level * max(outline, light * (0.28 + 0.32 * stroke));
 }
 
+// Codes stay as they are, evenly dimmed, or phones couldn't read them.
+struct Codes { int count; float level; float4 boxes[CODES]; };
+static bool inCode(float2 at, constant Codes &codes) {
+    for (int i = 0; i < codes.count; i++) if (all(at >= codes.boxes[i].xy) && all(at < codes.boxes[i].zw)) return true;
+    return false;
+}
+
 static float4 shadePixel(float2 at, Tex src, constant Params &u,
                          const device float4 *tiles, const device float4 *pages, const device float4 *cores, const device float *flats,
                          const device uchar *shapes) {
@@ -457,8 +530,8 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     float3 plain = mix(drawn, c * u.background, here);
 
     if (empty) return float4(plain, 1);
-    if (u.border > 0 && nearEdge(src, p, c) && (isBorder(src, p, c, int2(1, 0), page, tones) || isBorder(src, p, c, int2(0, 1), page, tones)))
-        return float4(max(plain, float3(u.border)), 1);
+    if (u.border > 0 && nearEdge(src, p, c) && true)
+        for (int a = 0; a < 2; a++) if (isBorder(src, p, c, int2(1 - a, a), page, tones)) return float4(max(plain, float3(u.border)), 1);
 
     // A pale chip splits its tiles between two shades of the same page.
     float support = max(smoothstep(0.40, 0.54, flat), smoothstep(0.5, 0.9, under) * smoothstep(0.26, 0.36, flat));
@@ -495,8 +568,10 @@ fragment float4 shadeFragment(VOut in [[stage_in]],
                               const device float4 *pages [[buffer(2)]],
                               const device float4 *cores [[buffer(3)]],
                               const device float *flats [[buffer(4)]],
-                              const device uchar *shapes [[buffer(5)]]) {
+                              const device uchar *shapes [[buffer(5)]],
+                              constant Codes &codes [[buffer(6)]]) {
     float2 at = in.position.xy;
+    if (inCode(at, codes)) return float4(src.read(uint2(at)).rgb * codes.level, 1);
     if (u.chalk == 0) return shadePixel(at, src, u, tiles, pages, cores, flats, shapes);
 
     // A slight wander makes straight edges look drawn by hand.

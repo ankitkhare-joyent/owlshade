@@ -16,9 +16,13 @@ final class TextRenderer {
     let device: MTLDevice
     let queue: MTLCommandQueue
     private let analyze: MTLComputePipelineState, findCores: MTLComputePipelineState
+    private let trace: MTLComputePipelineState
+    private let findMarks: MTLComputePipelineState
     private let spread: [MTLComputePipelineState]
     private let shade: MTLRenderPipelineState
-    private var tiles: MTLBuffer?, pages: MTLBuffer?, cores: MTLBuffer?, flats: MTLBuffer?, shapes: [MTLBuffer] = []
+    private var tiles: MTLBuffer?, pages: MTLBuffer?, cores: MTLBuffer?, flats: MTLBuffer?, lines: MTLBuffer?, shapes: [MTLBuffer] = []
+    private let marks: MTLBuffer // corner marks of QR codes
+    private(set) var codes: [SIMD4<Float>] = []
     private var pageMap = PageMap()
     /// Milliseconds spent finding backgrounds on the GPU and the CPU.
     private(set) var analysis = (gpu: 0.0, cpu: 0.0)
@@ -29,9 +33,13 @@ final class TextRenderer {
         guard let queue = device.makeCommandQueue() else { throw AppError("No Metal command queue") }
         self.device = device
         self.queue = queue
+        guard let marks = device.makeBuffer(length: 4 + 256 * 12, options: .storageModeShared) else { throw AppError("No Metal buffer") }
+        self.marks = marks
         let library = try device.makeLibrary(source: shaderSource, options: nil)
         analyze = try device.makeComputePipelineState(function: library.makeFunction(name: "analyzeTiles")!)
         findCores = try device.makeComputePipelineState(function: library.makeFunction(name: "findCores")!)
+        trace = try device.makeComputePipelineState(function: library.makeFunction(name: "traceLines")!)
+        findMarks = try device.makeComputePipelineState(function: library.makeFunction(name: "findMarks")!)
         spread = try ["spreadAcross", "spreadDown"].map { try device.makeComputePipelineState(function: library.makeFunction(name: $0)!) }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "shadeVertex")
@@ -41,30 +49,50 @@ final class TextRenderer {
     }
 
     /// Finds the backgrounds in a frame. Waits for the GPU, about a millisecond.
-    func analyze(_ source: MTLTexture, pixels: PageMap.Pixels) {
+    func analyze(_ source: MTLTexture) {
         let width = (source.width + Self.tile - 1) / Self.tile, height = (source.height + Self.tile - 1) / Self.tile
         if size != (source.width, source.height) {
             size = (source.width, source.height)
             let bytes = width * height * MemoryLayout<SIMD4<Float>>.stride
             tiles = device.makeBuffer(length: bytes, options: .storageModeShared)
             pages = device.makeBuffer(length: bytes * 2, options: .storageModeShared)
+            lines = device.makeBuffer(length: width * height * 128, options: .storageModeShared)
             cores = device.makeBuffer(length: bytes * 4, options: .storageModePrivate)
             flats = device.makeBuffer(length: bytes, options: .storageModePrivate)
             shapes = (0..<2).compactMap { _ in device.makeBuffer(length: bytes, options: .storageModePrivate) }
         }
-        guard let tiles, let pages, let buffer = queue.makeCommandBuffer(),
+        guard let tiles, let pages, let lines, let buffer = queue.makeCommandBuffer(),
               let e = buffer.makeComputeCommandEncoder() else { return }
         e.setComputePipelineState(analyze)
         e.setTexture(source, index: 0)
         e.setBuffer(tiles, offset: 0, index: 0)
         e.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
                           threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        e.setComputePipelineState(trace)
+        e.setBuffer(lines, offset: 0, index: 0)
+        e.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        marks.contents().storeBytes(of: 0, as: UInt32.self)
+        e.setComputePipelineState(findMarks)
+        e.setBuffer(tiles, offset: 0, index: 0)
+        e.setBuffer(marks, offset: 0, index: 1)
+        for spacing in [5, 32] as [Int32] { // small codes, then large ones
+            var spacing = spacing
+            e.setBytes(&spacing, length: 4, index: 2)
+            e.dispatchThreads(MTLSize(width: source.width / Int(spacing) + 1, height: source.height / Int(spacing) + 1, depth: 1),
+                              threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        }
         e.endEncoding()
         buffer.commit()
         buffer.waitUntilCompleted()
+        let floats = marks.contents().advanced(by: 4).assumingMemoryBound(to: Float.self)
+        codes = Codes.find((0..<min(256, Int(marks.contents().load(as: UInt32.self)))).map {
+            SIMD3(floats[$0 * 3], floats[$0 * 3 + 1], floats[$0 * 3 + 2])
+        })
         let start = CACurrentMediaTime()
         defer { analysis = ((buffer.gpuEndTime - buffer.gpuStartTime) * 1000, (CACurrentMediaTime() - start) * 1000) }
-        pageMap.update(tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self), width: width, height: height, pixels: pixels,
+        pageMap.update(tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self),
+                       lines: lines.contents().assumingMemoryBound(to: SIMD8<UInt8>.self), width: width, height: height,
                        out: pages.contents().assumingMemoryBound(to: SIMD4<Float>.self))
     }
 
@@ -102,6 +130,11 @@ final class TextRenderer {
             e.setFragmentBuffer(cores, offset: 0, index: 3)
             e.setFragmentBuffer(flats, offset: 0, index: 4)
             e.setFragmentBuffer(shapes[1], offset: 0, index: 5)
+            // Matches Codes in the shader: count, level, padding, boxes.
+            var boxes = [SIMD4<Float>](repeating: .zero, count: Codes.most + 1)
+            boxes[0] = SIMD4(Float(bitPattern: UInt32(codes.count)), max(params.picture, 0.35), 0, 0)
+            for (i, box) in codes.enumerated() { boxes[i + 1] = box }
+            e.setFragmentBytes(boxes, length: boxes.count * 16, index: 6)
             e.setFragmentBytes(&p, length: MemoryLayout<ShadeParams>.stride, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()

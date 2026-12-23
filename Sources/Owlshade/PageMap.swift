@@ -10,19 +10,22 @@ import simd
 /// patches in photos are too small, and wallpaper gradients aren't one colour.
 struct PageMap {
     static let tile = 16
-    struct Pixels { let base: UnsafePointer<UInt8>, rowBytes: Int, width: Int, height: Int } // BGRA
 
     private var owner: [Int32] = []   // area a tile's own colour belongs to
     private var visited: [Int32] = [] // last area that reached the tile
-    private var stack: [Int32] = [], reached: [Int32] = [], members: [Int32] = []
+    private var stack: [Int] = [], reached: [Int] = [], members: [Int] = []
+    private var slots: [Int32] = [], starts: [Int32] = []
 
     /// Fills `out` with up to two backgrounds running through each tile, rgb and a = 1.
-    mutating func update(_ tiles: UnsafePointer<SIMD4<Float>>, width: Int, height: Int, pixels: Pixels,
+    /// `lines` has eight pixel lines from each tile's centre to the next tile's on
+    /// the right, then eight down: the lowest rgb of each line, then the highest.
+    mutating func update(_ tiles: UnsafePointer<SIMD4<Float>>, lines: UnsafePointer<SIMD8<UInt8>>, width: Int, height: Int,
                          out: UnsafeMutablePointer<SIMD4<Float>>) {
-        let n = width * height, size = Self.tile
+        let n = width * height
         if owner.count != n {
             owner = [Int32](repeating: -1, count: n)
             visited = owner
+            slots = owner
         }
         owner.withUnsafeMutableBufferPointer { owner in visited.withUnsafeMutableBufferPointer { visited in
         for i in 0..<n { owner[i] = -1; visited[i] = -1 }
@@ -34,19 +37,8 @@ struct PageMap {
         }
         /// Is any line of pixels between the centres of two neighbours all about one colour?
         /// Loose enough to take in pale chips and cards lying on the page.
-        func clear(_ x: Int, _ y: Int, _ dx: Int, _ dy: Int, _ b: Int, _ g: Int, _ r: Int) -> Bool {
-            let cx = x * size + size / 2, cy = y * size + size / 2
-            for k in 0..<8 {
-                let side = k * 2 - size / 2 + 1
-                var ok = true
-                for s in stride(from: 0, through: size, by: 2) {
-                    let px = cx + dx * s + (dx == 0 ? side : 0), py = cy + dy * s + (dy == 0 ? side : 0)
-                    if px >= pixels.width || py >= pixels.height { ok = s > 0; break }
-                    let p = pixels.base + py * pixels.rowBytes + px * 4
-                    if abs(Int(p[0]) - b) > 22 || abs(Int(p[1]) - g) > 22 || abs(Int(p[2]) - r) > 22 { ok = false; break }
-                }
-                if ok { return true }
-            }
+        func clear(_ edge: Int, _ low: SIMD8<UInt8>, _ high: SIMD8<UInt8>) -> Bool {
+            for k in edge &* 8..<edge &* 8 &+ 8 where all((lines[k] .>= low) .& (lines[k] .<= high)) { return true }
             return false
         }
         // An interface colour repeats exactly in many tiles, a gradient's shades
@@ -57,34 +49,52 @@ struct PageMap {
             return (r * 31 * 31 + g * 31 + b) & 8191
         }
         var repeats = [Int32](repeating: 0, count: 8192)
-        for i in 0..<n where tiles[i].w > 0.6 { repeats[slot(tiles[i])] += 1 }
+        for i in 0..<n {
+            let k = tiles[i].w > 0.45 ? slot(tiles[i]) : -1
+            slots[i] = Int32(k)
+            if tiles[i].w > 0.6 { repeats[k] += 1 }
+        }
         var id: Int32 = -1
         // Most common first, so shades close to a page already traced can be
         // skipped: drawing treats them as part of it.
-        let starts = (0..<n).filter { tiles[$0].w > 0.45 && Int(repeats[slot(tiles[$0])]) * 170 > n }
-            .map { (count: repeats[slot(tiles[$0])], tile: $0) }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tile < $1.tile }
+        let common = repeats.indices.filter { Int(repeats[$0]) * 170 > n }
+            .sorted { repeats[$0] != repeats[$1] ? repeats[$0] > repeats[$1] : $0 < $1 }
+        var next = [Int](repeating: -1, count: repeats.count), total = 0
+        for k in common { next[k] = 0 }
+        for i in 0..<n where slots[i] >= 0 && next[Int(slots[i])] >= 0 { next[Int(slots[i])] += 1 }
+        for k in common { (next[k], total) = (total, total + next[k]) }
+        if starts.count < n { starts = [Int32](repeating: 0, count: n) }
+        for i in 0..<n where slots[i] >= 0 && next[Int(slots[i])] >= 0 {
+            starts[next[Int(slots[i])]] = Int32(i)
+            next[Int(slots[i])] += 1
+        }
         func covered(_ i: Int) -> Bool {
             (out[i * 2].w > 0 && apart(out[i * 2], tiles[i]) < 0.05)
                 || (out[i * 2 + 1].w > 0 && apart(out[i * 2 + 1], tiles[i]) < 0.05)
         }
         var found: [SIMD4<Float>] = []
-        for (_, start) in starts where owner[start] < 0 && !covered(start) {
+        for at in 0..<total {
+            let start = Int(starts[at])
+            guard owner[start] < 0, !covered(start) else { continue }
             id += 1
             let seed = tiles[start]
-            let b = Int((seed.z * 255).rounded()), g = Int((seed.y * 255).rounded()), r = Int((seed.x * 255).rounded())
+            let near = SIMD3(seed.x, seed.y, seed.z) * 255
+            let from = simd_clamp(near.rounded(.toNearestOrEven) - 22, SIMD3(repeating: 0), SIMD3(repeating: 255))
+            let to = simd_clamp(near.rounded(.toNearestOrEven) + 22, SIMD3(repeating: 0), SIMD3(repeating: 255))
+            let low = SIMD8<UInt8>(UInt8(from.x), UInt8(from.y), UInt8(from.z), 0, 0, 0, 0, 0)
+            let high = SIMD8<UInt8>(255, 255, 255, 255, UInt8(to.x), UInt8(to.y), UInt8(to.z), 255)
             var (minX, maxX, minY, maxY) = (width, 0, height, 0)
             var sum = SIMD4<Float>(repeating: 0)
             reached.removeAll(keepingCapacity: true)
             members.removeAll(keepingCapacity: true)
-            stack.append(Int32(start))
+            stack.append(start)
             visited[start] = id
-            while let i = stack.popLast().map(Int.init) {
+            while let i = stack.popLast() {
                 let x = i % width, y = i / width
-                reached.append(Int32(i))
+                reached.append(i)
                 if apart(tiles[i], seed) < 0.012 {
                     if owner[i] < 0 { owner[i] = id }
-                    members.append(Int32(i))
+                    members.append(i)
                     sum += tiles[i]
                     minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
                 }
@@ -94,22 +104,23 @@ struct PageMap {
                     guard nx >= 0, ny >= 0, nx < width, ny < height else { continue }
                     let j = ny * width + nx
                     // Neighbours that are solidly this colour need no closer look.
-                    guard visited[j] != id,
-                          (tiles[i].w > 0.99 && tiles[j].w > 0.99 && apart(tiles[j], seed) < 0.012)
-                            || clear(x, y, dx, dy, b, g, r) else { continue }
+                    guard visited[j] != id else { continue }
+                    let gap = tiles[j].w > 0.97 ? apart(tiles[j], seed) : 0
+                    guard gap < 0.1, (tiles[i].w > 0.99 && tiles[j].w > 0.99 && gap < 0.012)
+                            || clear((way == 1 || way == 3 ? j : i) &* 2 &+ (way < 2 ? 0 : 1), low, high) else { continue }
                     visited[j] = id
-                    stack.append(Int32(j))
+                    stack.append(j)
                 }
             }
             let area = members.count
             // Other shades of the same gradient would fail as well.
             func giveUp() {
-                for i in reached.map(Int.init) where owner[i] < 0 && apart(tiles[i], seed) < 0.03 { owner[i] = id }
+                for i in reached where owner[i] < 0 && apart(tiles[i], seed) < 0.03 { owner[i] = id }
             }
             // Set aside by an outline or slightly tinted, such as an input field or
             // a panel: a smaller area will do if it's wide or no icon could fill it.
             var (left, right, top, bottom) = (width, 0, height, 0)
-            for i in reached.map(Int.init) {
+            for i in reached {
                 left = min(left, i % width); right = max(right, i % width)
                 top = min(top, i / width); bottom = max(bottom, i / width)
             }
@@ -122,11 +133,11 @@ struct PageMap {
             guard part || area * 100 > n * 3 || (area * 100 > n && long && filled) else { giveUp(); continue }
             // A gradient is spread over shades; an interface colour is one.
             let mean = sum / Float(area)
-            let uniform = members.reduce(0) { $0 + (apart(tiles[Int($1)], mean) < 0.003 ? 1 : 0) }
+            let uniform = members.reduce(0) { $0 + (apart(tiles[$1], mean) < 0.003 ? 1 : 0) }
             guard uniform * 100 > area * 60 else { giveUp(); continue }
             found.append(seed)
             let page = SIMD4(seed.x, seed.y, seed.z, 1)
-            for i in reached.map(Int.init) {
+            for i in reached {
                 if owner[i] == id { out[i * 2 + 1] = out[i * 2]; out[i * 2] = page }
                 else if out[i * 2].w == 0 { out[i * 2] = page }
                 else if out[i * 2 + 1].w == 0 { out[i * 2 + 1] = page }

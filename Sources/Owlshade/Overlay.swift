@@ -281,14 +281,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
     private func draw(reanalyze: Bool) {
         guard let renderer, let frame, let source = CVMetalTextureGetTexture(frame.texture) else { return }
         // Find backgrounds before asking for a drawable, which are scarce.
-        if reanalyze {
-            CVPixelBufferLockBaseAddress(frame.buffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(frame.buffer, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(frame.buffer) else { return }
-            renderer.analyze(source, pixels: .init(
-                base: base.assumingMemoryBound(to: UInt8.self), rowBytes: CVPixelBufferGetBytesPerRow(frame.buffer),
-                width: source.width, height: source.height))
-        }
+        if reanalyze { renderer.analyze(source) }
         guard let buffer = renderer.queue.makeCommandBuffer() else { return }
         let shown = captured
         let presented: (Double) -> Void = { [weak self] time in

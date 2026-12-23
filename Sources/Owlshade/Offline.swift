@@ -110,10 +110,7 @@ enum Offline {
         var all: [Double] = [], first: [Double] = [], cpu: [Double] = [], last: [Double] = []
         for _ in 0..<runs { // lets the GPU clock up; the median of the later half is reported
             let start = CACurrentMediaTime()
-            input.bytes.withUnsafeBufferPointer {
-                renderer.analyze(source, pixels: .init(base: $0.baseAddress!, rowBytes: input.width * 4,
-                                                       width: input.width, height: input.height))
-            }
+            renderer.analyze(source)
             let buffer = renderer.queue.makeCommandBuffer()!
             renderer.encode(buffer, source: source, target: target, params: params)
             buffer.commit()
