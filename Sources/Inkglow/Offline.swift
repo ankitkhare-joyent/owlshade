@@ -174,14 +174,15 @@ enum Offline {
         check("open panel stays readable", open.gamma >= 0.35, Double(open.gamma))
         check("zero darkness is fully off", look(0, text: true, pointer: true) == .off, 0)
         let screen = CGSize(width: 1280, height: 800)
-        let bounds = ["Width": 400.0, "Height": 200.0]
+        let bounds = ["X": 100.0, "Y": 100.0, "Width": 400.0, "Height": 200.0]
         let agent: [String: Any] = [kCGWindowOwnerName as String: "SecurityAgent", kCGWindowBounds as String: bounds]
         let other: [String: Any] = [kCGWindowOwnerName as String: "Safari", kCGWindowBounds as String: bounds]
         check("system dialogs are recognised",
-              SystemUIWatcher.dialogVisible([other, agent], screen: screen)
+              SystemUIWatcher.dialogVisible([agent, other], screen: screen)
                   && !SystemUIWatcher.dialogVisible([other], screen: screen), 1)
+        check("covered dialog is ignored", !SystemUIWatcher.dialogVisible([other, agent], screen: screen), 1)
         let idle: [String: Any] = [kCGWindowOwnerName as String: "Screenshot",
-                                   kCGWindowBounds as String: ["Width": 1280.0, "Height": 800.0]]
+                                   kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1280.0, "Height": 800.0]]
         check("idle screenshot helper is ignored", !SystemUIWatcher.dialogVisible([idle], screen: screen), 1)
         let (_, ms) = try composite(Image(width: 2880, height: 1800) { ctx in
             ctx.draw(card.cgImage, in: CGRect(x: 0, y: 0, width: 2880, height: 1800))

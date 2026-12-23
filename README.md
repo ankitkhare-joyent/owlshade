@@ -48,7 +48,7 @@ ScreenCaptureKit captures the screen without Inkglow's own windows. A Metal shad
 
 The shade lives in its own Space above all others, so it stays put in full-screen apps and while swiping between Spaces. This uses undocumented macOS calls, with a fallback if they ever disappear.
 
-macOS ignores clicks on permission dialogs, and hides App Store install buttons, while another window covers them. When one of those is open, or you're picking a window to screenshot, Inkglow removes its window and dims through the display's colour table instead. Text boost returns when you're done.
+macOS ignores clicks on permission dialogs, and hides App Store install buttons, while another window covers them. When one of those is showing, or you're picking a window to screenshot, Inkglow removes its window and dims through the display's colour table instead. Text boost returns when you're done.
 
 This is stroke detection, not OCR, which is too slow to follow scrolling.
 

@@ -57,16 +57,26 @@ final class SystemUIWatcher {
         }
     }
 
+    /// `windows` must be ordered front to back, as the window server lists them.
     static func dialogVisible(_ windows: [[String: Any]], screen: CGSize) -> Bool {
-        windows.contains { w in
-            guard let owner = w[kCGWindowOwnerName as String] as? String, owners.contains(owner),
-                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let bounds = w[kCGWindowBounds as String] as? [String: Any],
-                  let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double
-            else { return false }
+        var inFront: [CGRect] = []
+        for w in windows {
+            guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { continue }
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            guard owners.contains(owner) else {
+                // Only ordinary windows hide a dialog; the menu bar, Dock and
+                // our own shade are on other layers and often see-through.
+                if w[kCGWindowLayer as String] as? Int ?? 0 == 0 { inFront.append(rect) }
+                continue
+            }
             // The screenshot helper can leave an idle full-screen window behind for weeks.
-            if owner == "Screenshot", width >= screen.width, height >= screen.height { return false }
-            return width > 60 && height > 40
+            if owner == "Screenshot", rect.width >= screen.width, rect.height >= screen.height { continue }
+            guard rect.width > 60, rect.height > 40 else { continue }
+            // A forgotten dialog behind another window shouldn't hold the shade back.
+            if !inFront.contains(where: { $0.contains(rect) }) { return true }
         }
+        return false
     }
 }
