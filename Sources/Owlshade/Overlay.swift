@@ -203,7 +203,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
     }
-    static let permissionMessage = "Text boost needs Screen Recording permission."
+    static let permissionMessage = "To brighten text, Owlshade needs to see the screen. Click Allow, turn on Owlshade in the list, then click Relaunch. Nothing is saved or sent."
 
     private func retryLater(_ mine: Int) {
         // Without permission, retrying would only re-prompt; relaunch picks it up.

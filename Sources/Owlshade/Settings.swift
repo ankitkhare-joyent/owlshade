@@ -123,8 +123,14 @@ final class Settings: ObservableObject {
         }
     }
 
+    /// True once, for somebody who has just installed Owlshade.
+    let isFirstRun: Bool
+
     init(store: UserDefaults) {
         self.store = store
+        let saved = store.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+        isFirstRun = UITest.folder == nil && saved["welcomed"] == nil && saved["darkness"] == nil
+        if UITest.folder == nil { store.set(true, forKey: "welcomed") }
         store.register(defaults: ["enabled": true, "darkness": 0.3, "textBoost": true, "textLevel": 0.6, "borders": true, "borderLevel": 0.2, "pictureLevel": 0.5,
                                   "scheduleStart": 20 * 60, "scheduleEnd": 7 * 60])
         enabled = store.bool(forKey: "enabled")

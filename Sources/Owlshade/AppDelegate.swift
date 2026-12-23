@@ -65,7 +65,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.followSchedule()
         }
-        if !testing, settings.enabled, settings.redraws, !CGPreflightScreenCaptureAccess() {
+        if settings.isFirstRun {
+            // Only a small owl in the menu bar shows that anything opened, so
+            // show the panel, which explains the permission before macOS asks.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                if self?.popover.isShown == false { self?.togglePanel() }
+            }
+        } else if !testing, settings.enabled, settings.redraws, !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
     }

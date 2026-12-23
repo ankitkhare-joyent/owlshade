@@ -82,7 +82,12 @@ struct PanelView: View {
         .frame(width: 300)
     }
 
+    private var needsPermission: Bool {
+        model.status == Overlay.permissionMessage && settings.enabled && settings.redraws
+    }
+
     @ViewBuilder private var mainPage: some View {
+        if needsPermission { permission; Divider() }
         Group {
             heading("Shade", $settings.enabled)
             if settings.separateDisplays, model.displays.count > 1 {
@@ -100,6 +105,19 @@ struct PanelView: View {
             }
         }
         presets
+        if !needsPermission { drawing }
+        notices
+        Divider()
+        pageButton("More options", "chevron.right") { model.showsMore = true }
+        HStack {
+            Button(pauseTitle) { model.togglePause() }.disabled(!settings.enabled).located("Pause")
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }
+        }
+    }
+
+    /// What needs to see the screen.
+    @ViewBuilder private var drawing: some View {
         Divider()
         Toggle(isOn: $settings.chalkboard) {
             VStack(alignment: .leading, spacing: 1) {
@@ -119,14 +137,6 @@ struct PanelView: View {
             heading("Brighten pictures", $settings.pictures)
             if settings.pictures { slider("Picture brightness", $settings.pictureLevel) }
         }.disabled(!settings.enabled || settings.chalkboard)
-        notices
-        Divider()
-        pageButton("More options", "chevron.right") { model.showsMore = true }
-        HStack {
-            Button(pauseTitle) { model.togglePause() }.disabled(!settings.enabled).located("Pause")
-            Spacer()
-            Button("Quit") { NSApp.terminate(nil) }
-        }
     }
 
     /// A page of its own, so the panel fits on a small screen.
@@ -169,6 +179,26 @@ struct PanelView: View {
         return "Resume (until \(until.formatted(date: .omitted, time: .shortened)))"
     }
 
+    private var permission: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("One step left").font(.headline)
+            Text(Overlay.permissionMessage).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Allow…") {
+                    CGRequestScreenCaptureAccess() // puts Owlshade in the list
+                    NSWorkspace.shared.open(URL(string:
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                }.located("Allow")
+                Button("Relaunch") { AppDelegate.relaunch() }
+                Button("Just Dim") {
+                    var plain = settings.levels
+                    (plain.textBoost, plain.borders, plain.pictures, plain.chalkboard) = (false, false, false, false)
+                    settings.levels = plain
+                }.located("Just Dim")
+            }
+        }
+    }
+
     @ViewBuilder private var notices: some View {
         if let rule = model.ruleNotice {
             Text(rule).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -177,17 +207,8 @@ struct PanelView: View {
             Text("Using a simpler shade while a system dialog, screenshot or the App Store is open.")
                 .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        if let status = model.status, settings.enabled, settings.redraws {
+        if let status = model.status, settings.enabled, settings.redraws, !needsPermission {
             Text(status).font(.callout).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
-            if status == Overlay.permissionMessage {
-                HStack {
-                    Button("Open Settings") {
-                        NSWorkspace.shared.open(URL(string:
-                            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                    }
-                    Button("Relaunch") { AppDelegate.relaunch() }
-                }
-            }
         }
         if let other = model.otherDimmer {
             HStack {

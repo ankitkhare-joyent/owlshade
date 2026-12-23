@@ -1,8 +1,34 @@
-<img src="docs/icon.png" width="128" alt="Owlshade icon: a sleepy owl">
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="">
 
 # Owlshade
 
-A macOS menu bar app that dims the screen below its minimum brightness and keeps text readable while it does.
+**Make your Mac's screen darker than its lowest setting, and still read everything.**
+
+<a href="https://github.com/ankitkhare-joyent/owlshade/releases/latest/download/Owlshade.dmg"><img src="docs/download.svg" width="320" alt="Download for Mac"></a>
+
+</div>
+
+## Install
+
+1. **Download** with the button above and open the file. Drag the owl onto **Applications**.
+2. **Open Owlshade** from Applications. The first time, your Mac says it wasn't opened. Click **Done**.
+3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
+4. The Owlshade panel opens. Click **Allow…** so it can brighten text, turn on Owlshade in the list, then click **Relaunch**.
+
+Owlshade lives in the menu bar at the top of the screen: click the owl to change anything. Too dark? Press **Control + Option + Command + 0**.
+
+<details>
+<summary>Why does my Mac show a warning?</summary>
+
+Apple shows it for every app whose maker doesn't pay for a developer account. Owlshade is free and all of its code is on this page, so anyone can check it or build it themselves. If there is no Open Anyway button, try opening Owlshade once more and look again; on a work or school Mac, it may be blocked by your organisation.
+
+To update, download it again and replace the old copy. To remove it, quit it from its panel and drag it to the Trash.
+
+</details>
+
+---
 
 Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Owlshade tells backgrounds, pictures and text apart and gives each its own brightness: at 100% darkness the screen is nearly black, and only what you choose to brighten stands out.
 
@@ -25,7 +51,7 @@ Ordinary dimmers darken text and background together, so the lowest usable setti
 - **Pointer:** optionally dim the mouse pointer along with everything else.
 - **Shortcuts:** all can be changed, and F-keys work on their own.
 
-## Build
+## Build it yourself
 
 Needs macOS 13 or later and the Command Line Tools (`xcode-select --install`). Xcode isn't required.
 
@@ -45,7 +71,7 @@ make install
 open /Applications/Owlshade.app
 ```
 
-Text boost needs Screen Recording permission: allow Owlshade in System Settings > Privacy & Security, then relaunch it. Frames are processed on the GPU and never saved or sent anywhere. Without permission, Owlshade works as a plain shade.
+Brightening text needs Screen Recording permission: allow Owlshade in System Settings > Privacy & Security, then relaunch it. Frames are processed on the GPU and never saved or sent anywhere. Without permission, Owlshade works as a plain shade.
 
 The first build creates a self-signed certificate in its own keychain, `~/Library/Keychains/owlshade-signing.keychain-db`, and signs every build with it. That is why the permission survives rebuilds. The certificate isn't trusted for anything else. Because its password is in `scripts/`, software already running as you could use it to sign something as Owlshade; delete the keychain if you'd rather approve each build.
 
@@ -105,6 +131,8 @@ make ui-test
 ```
 
 This also runs the real app off-screen, clicking its real controls and scrolling at 60 frames a second. Nothing appears on your display. It measures frame rate, delay and processor load too. It doesn't cover screen capture, full-screen apps or switching Spaces, which need a real screen.
+
+`scripts/release.sh` builds `dist/Owlshade.dmg`, the file behind the download button.
 
 To redraw the app icon after changing `scripts/icon.swift`, run `scripts/icon.sh`.
 

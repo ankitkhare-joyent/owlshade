@@ -140,6 +140,21 @@ final class UITest {
         openPanel()
         await wait(0.4)
         picture("panel")
+        app.model.status = Overlay.permissionMessage
+        await wait(0.3)
+        picture("panel-welcome")
+        fits("first-run")
+        check("the first-run page offers Allow at the top", (ControlMap.frames["Allow"]?.maxY ?? 999) < 200)
+        let asked = s.levels
+        await click("Just Dim")
+        check("Just Dim needs no permission", !s.redraws && overlay.isShown && !overlay.showsText)
+        s.levels = asked
+        await wait(0.1)
+        overlay.receive(frame(Offline.Image(width: width, height: height) { Scene.article.draw($0, in: size) }), shown: 0)
+        await wait(0.3)
+        check("text returns once it's wanted again", overlay.showsText)
+        app.model.status = nil
+        await wait(0.3)
         await drag("Darkness", to: 0.5)
         check("Darkness slider", abs(s.darkness - 0.5) < 0.08, s.darkness)
         await drag("Text brightness", to: 0.8)
