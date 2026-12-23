@@ -7,7 +7,8 @@ Ordinary dimmers darken text and background together, so the lowest usable setti
 - **Shade:** covers every display, Space and full-screen app.
 - **Brighten text:** light text stays bright. Dark text on a light page is redrawn as light text once the page is dark enough.
 - **Borders and lines:** lights up dividers, title bars and panel edges, so windows keep their structure in the dark. 0% turns it off.
-- **Chalkboard:** a black and white mode, with chalk text on a black board.
+- **Chalkboard:** a one-click preset that draws the whole screen in chalk on a blackboard. Your own settings return when you turn it off.
+- **Codes still scan:** QR codes, barcodes and similar are shown evenly dimmed, never inverted or drawn in chalk.
 - **Per display:** set each display's darkness separately, or 0% to leave one alone.
 - **Schedule and pause:** turn on and off at set times, or pause for five minutes.
 - **Pointer:** optionally dim the mouse pointer along with everything else.
@@ -46,7 +47,9 @@ If the screen is ever too dark to use, press Control + Option + Command + 0. The
 
 ## How it works
 
-ScreenCaptureKit captures the screen without Owlshade's own windows, and Metal redraws it. Each frame is summarised in 16-pixel tiles. Tiles of one flat colour are joined up, and a large connected area is a background; anything smaller, such as an icon or a photo, is a picture. Text is thin strokes with flat colour on two opposite sides, and borders are straight edges between flat areas.
+ScreenCaptureKit captures the screen without Owlshade's own windows, and Metal redraws it. Each frame is summarised in 16-pixel tiles. Tiles of one flat colour are joined up, and a large connected area is a background; anything smaller, such as an icon or a photo, is a picture. Within those, a finer grid marks solid spots, where a 32-pixel disc fits. Whatever is joined to a solid spot belongs to a picture or button; what isn't is text. Borders are long straight edges between flat areas. No rule depends on a particular website or app.
+
+QR codes are recognised by their corner marks in every frame. Other codes are found by Apple's detector shortly after the screen settles.
 
 Everything on screen comes from the same captured frame, so text and page move together when scrolling. If capture stops, a plain shade takes over.
 
@@ -59,7 +62,8 @@ This finds shapes rather than reading words, because OCR is too slow to follow s
 ## Limitations
 
 - What you see is about a frame behind the real screen while text boost is on.
-- Text over photos is dimmed like the photo.
+- Over photos, only crisp white text is brightened; other text is dimmed like the photo.
+- Barcodes other than QR codes take about half a second to be recognised, or up to two seconds while something on screen keeps moving.
 - macOS shows its screen recording indicator while text boost is on, and may ask you to renew permission from time to time.
 - Protected video can't be captured, so it is only shaded.
 
@@ -69,13 +73,19 @@ This finds shapes rather than reading words, because OCR is too slow to follow s
 make test
 ```
 
-This runs the real shader on imitation screens in memory: a video site in dark and light mode, a desktop, an article and a three-panel app.
+This runs the real shader on imitation screens in memory: a video site in dark and light mode, a desktop, an article and a three-panel app. It also reads QR codes, barcodes, Aztec and PDF417 codes back from the result.
 
 ```bash
 make ui-test
 ```
 
-This also runs the real app off-screen, clicking its real controls and scrolling at 60 frames a second. Nothing appears on your display. It doesn't cover screen capture, full-screen apps or switching Spaces, which need a real screen.
+This also runs the real app off-screen, clicking its real controls and scrolling at 60 frames a second. Nothing appears on your display. It measures frame rate, delay and processor load too. It doesn't cover screen capture, full-screen apps or switching Spaces, which need a real screen.
+
+```bash
+make real-sites
+```
+
+This loads the most visited websites in a separate headless Chrome, shades them and lists the ones worth a look.
 
 To try the shader on a screenshot, with darkness and text brightness from 0 to 1:
 

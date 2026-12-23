@@ -31,14 +31,18 @@ struct PageMap {
         for i in 0..<n { owner[i] = -1; visited[i] = -1 }
         for i in 0..<n * 2 { out[i] = SIMD4(repeating: 0) }
         func apart(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> Float {
-            var d = abs(a - b)
-            d.w = 0
-            return d.max()
+            simd_reduce_max(simd_abs(a - b) * SIMD4(1, 1, 1, 0))
         }
         /// Is any line of pixels between the centres of two neighbours all about one colour?
         /// Loose enough to take in pale chips and cards lying on the page.
-        func clear(_ edge: Int, _ low: SIMD8<UInt8>, _ high: SIMD8<UInt8>) -> Bool {
-            for k in edge &* 8..<edge &* 8 &+ 8 where all((lines[k] .>= low) .& (lines[k] .<= high)) { return true }
+        /// Plain comparisons, since this runs tens of thousands of times a frame.
+        let bytes = UnsafeRawPointer(lines).assumingMemoryBound(to: UInt8.self)
+        func clear(_ edge: Int, _ low: SIMD3<UInt8>, _ high: SIMD3<UInt8>) -> Bool {
+            var p = bytes + edge &* 64
+            for _ in 0..<8 {
+                if p[0] >= low.x, p[4] <= high.x, p[1] >= low.y, p[5] <= high.y, p[2] >= low.z, p[6] <= high.z { return true }
+                p += 8
+            }
             return false
         }
         // An interface colour repeats exactly in many tiles, a gradient's shades
@@ -81,8 +85,8 @@ struct PageMap {
             let near = SIMD3(seed.x, seed.y, seed.z) * 255
             let from = simd_clamp(near.rounded(.toNearestOrEven) - 22, SIMD3(repeating: 0), SIMD3(repeating: 255))
             let to = simd_clamp(near.rounded(.toNearestOrEven) + 22, SIMD3(repeating: 0), SIMD3(repeating: 255))
-            let low = SIMD8<UInt8>(UInt8(from.x), UInt8(from.y), UInt8(from.z), 0, 0, 0, 0, 0)
-            let high = SIMD8<UInt8>(255, 255, 255, 255, UInt8(to.x), UInt8(to.y), UInt8(to.z), 255)
+            let low = SIMD3(UInt8(from.x), UInt8(from.y), UInt8(from.z))
+            let high = SIMD3(UInt8(to.x), UInt8(to.y), UInt8(to.z))
             var (minX, maxX, minY, maxY) = (width, 0, height, 0)
             var sum = SIMD4<Float>(repeating: 0)
             reached.removeAll(keepingCapacity: true)
