@@ -30,6 +30,14 @@ Ordinary dimmers darken text and background together, so the lowest usable setti
 Needs macOS 13 or later and the Command Line Tools (`xcode-select --install`). Xcode isn't required.
 
 ```bash
+git clone https://github.com/ankitkhare-joyent/owlshade.git
+```
+
+```bash
+cd owlshade
+```
+
+```bash
 make install
 ```
 
@@ -111,3 +119,16 @@ To try the shader on a screenshot, with darkness and text brightness from 0 to 1
 ```bash
 dist/Owlshade.app/Contents/MacOS/Owlshade --render in.png out.png 1 0.6
 ```
+
+## Credits
+
+Several features were inspired by other apps. No code was copied from them.
+
+- [Lunar](https://lunar.fyi/): backlight and shade on one scale, app presets, blackout and face light.
+- [MonitorControl](https://github.com/MonitorControl/MonitorControl): monitor brightness, contrast and volume, and displays that follow the built-in one.
+- [Dimly](https://github.com/Punshnut/macos-dimly): saved profiles, warmth and the sunset schedule.
+- [QuickShade](https://apps.apple.com/us/app/quickshade/id931571202?mt=12): the original idea of a shade below minimum brightness.
+
+## Licence
+
+[MIT](LICENSE)
