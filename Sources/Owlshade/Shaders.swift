@@ -139,12 +139,15 @@ static bool runs(Tex src, int2 p, int2 along, int every = 8) {
     return false;
 }
 
+// A core's colour with its kind: 1 = a plain shape, 2 = a photo.
+static uchar4 core(float3 c, uchar kind) { return uchar4(uchar3(rint(c * 255)), kind); }
+
 // Finds the solid cores of shapes: on an 8px grid, the spots where a 32px disc
 // fits inside. Icons, photos and buttons have one, letters don't.
 // a = 1: rgb is the shape's colour, 2: the shape is a picture of many colours.
 kernel void findCores(Tex src [[texture(0)]],
                       const device float4 *pages [[buffer(0)]],
-                      device float4 *cores [[buffer(1)]],
+                      device uchar4 *cores [[buffer(1)]],
                       const device float4 *tiles [[buffer(2)]],
                       device float *flats [[buffer(3)]],
                       uint2 cell [[thread_position_in_grid]],
@@ -183,6 +186,22 @@ kernel void findCores(Tex src [[texture(0)]],
         }
         paper = onPage(near, c);
     }
+    // Could a border pass through here? Two rows or columns close together, each
+    // continuing for a while in a colour of its own.
+    if (!flat) for (int a = 0; a < 2 && paper > -2; a++) {
+        int2 along = a ? int2(0, 1) : int2(1, 0);
+        float3 last = float3(0);
+        int since = 99;
+        for (int k = -7; k <= 7; k++) {
+            int2 q = clamp(p + along.yx * k, int2(0), size - 1);
+            since++;
+            if (!runs(src, q, along)) continue;
+            float3 now = src.read(uint2(q)).rgb;
+            if (since <= 4 && apart(now, last) >= 0.012) { paper = -2; break; }
+            last = now;
+            since = 0;
+        }
+    }
     flats[cell.y * grid.x + cell.x] = paper;
     bool plain = true, inside = tiles[t.y * tileGrid.x + t.x].a < 0.4; // no main colour: not text on a card
     for (int i = 0; i < 16 && (plain || inside); i++) {
@@ -201,19 +220,29 @@ kernel void findCores(Tex src [[texture(0)]],
     // A colour that fills most of its surroundings is a surface as well, such as
     // a small button with its label in the way of the disc.
     float4 main = tiles[t.y * tileGrid.x + t.x];
-    if (plain) for (int k = 0; k < known; k++) if (apart(page[k].rgb, c) < 0.03) {
-        cores[cell.y * grid.x + cell.x] = float4(c, 0.5); // just the page itself
-        return;
-    }
-    cores[cell.y * grid.x + cell.x] = plain ? float4(c, 1) : inside ? float4(c, 2) : main.a > 0.5 ? float4(main.rgb, 1) : float4(0);
+    cores[cell.y * grid.x + cell.x] = plain ? core(c, 1) : inside ? core(c, 2) : main.a > 0.5 ? core(main.rgb, 1) : uchar4(0);
 }
 
 // Sums up lines of pixels between the centres of neighbouring tiles, see PageMap.
 kernel void traceLines(Tex src [[texture(0)]], device uchar4 *out [[buffer(0)]],
+                       const device float4 *tiles [[buffer(1)]],
                        uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
     int2 size = int2(src.get_width(), src.get_height()), p = int2(cell) * TILE + TILE / 2;
     device uchar4 *o = out + (cell.y * grid.x + cell.x) * 32;
+    float4 here = tiles[cell.y * grid.x + cell.x];
+    for (int way = 0; way < 2; way++) {
+        uint2 beyond = min(cell + uint2(way == 0, way == 1), grid - 1);
+        float4 there = tiles[beyond.y * grid.x + beyond.x];
+        if (here.a < 0.99 || there.a < 0.99) continue;
+        // Nothing drawn on either side, so no need to look.
+        for (int k = 0; k < 8; k++) {
+            o[(way * 8 + k) * 2] = uchar4(uchar3(rint(min(here.rgb, there.rgb) * 255)), 0);
+            o[(way * 8 + k) * 2 + 1] = uchar4(uchar3(rint(max(here.rgb, there.rgb) * 255)), 0);
+        }
+    }
     for (int way = 0; way < 2; way++) for (int k = 0; k < 8; k++) {
+        uint2 beyond = min(cell + uint2(way == 0, way == 1), grid - 1);
+        if (here.a >= 0.99 && tiles[beyond.y * grid.x + beyond.x].a >= 0.99) continue;
         int2 along = way ? int2(0, 2) : int2(2, 0), q = p + (way ? int2(1, 0) : int2(0, 1)) * (k * 2 - TILE / 2 + 1);
         float3 low = float3(1), high = float3(0);
         if (any(q >= size)) { low = float3(0); high = float3(1); }
@@ -274,31 +303,45 @@ kernel void findMarks(Tex src [[texture(0)]],
 
 // Marks the cells within reach of any shape (1), so text elsewhere needn't
 // search, and those well inside a photo (2), which need no closer look at all.
-kernel void spreadAcross(const device float4 *cores [[buffer(0)]], device uchar *out [[buffer(1)]],
+// Keeps the range of the shapes' colours too, and whether borders are near (4).
+struct Reach { uchar4 low, high; }; // rgb; low.a holds the flags
+kernel void spreadAcross(const device uchar4 *cores [[buffer(0)]], device Reach *out [[buffer(1)]],
+                         const device float *flats [[buffer(2)]],
                          uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
-    bool any = false, photo = true;
-    for (int x = int(cell.x) - 1; x <= int(cell.x) + 1; x++)
-        photo = photo && cores[cell.y * grid.x + clamp(x, 0, int(grid.x) - 1)].a > 1.5;
-    for (int x = max(0, int(cell.x) - 4); x <= min(int(grid.x) - 1, int(cell.x) + 4) && !any; x++)
-        any = cores[cell.y * grid.x + x].a > 0.75;
-    out[cell.y * grid.x + cell.x] = uchar(any) | (photo ? 2 : 0);
+    Reach o = {uchar4(255, 255, 255, 2), uchar4(0)};
+    for (int x = int(cell.x) - 4; x <= int(cell.x) + 4; x++) {
+        int i = cell.y * grid.x + clamp(x, 0, int(grid.x) - 1);
+        uchar4 core = cores[i];
+        if (core.a > 0) {
+            o.low.rgb = core.a == 2 ? uchar3(0) : min(o.low.rgb, core.rgb);
+            o.high.rgb = core.a == 2 ? uchar3(255) : max(o.high.rgb, core.rgb);
+            o.low.a |= 1;
+        }
+        if (abs(x - int(cell.x)) <= 1 && core.a != 2) o.low.a &= ~2;
+        if (flats[i] < -1) o.low.a |= 4;
+    }
+    out[cell.y * grid.x + cell.x] = o;
 }
-kernel void spreadDown(const device uchar *in [[buffer(0)]], device uchar *out [[buffer(1)]],
+kernel void spreadDown(const device Reach *in [[buffer(0)]], device Reach *out [[buffer(1)]],
                        uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
-    bool any = false, photo = true;
-    for (int y = int(cell.y) - 1; y <= int(cell.y) + 1; y++)
-        photo = photo && (in[clamp(y, 0, int(grid.y) - 1) * grid.x + cell.x] & 2);
-    for (int y = max(0, int(cell.y) - 4); y <= min(int(grid.y) - 1, int(cell.y) + 4) && !any; y++)
-        any = in[y * grid.x + cell.x] & 1;
-    out[cell.y * grid.x + cell.x] = uchar(any) | (photo ? 2 : 0);
+    Reach o = {uchar4(255, 255, 255, 2), uchar4(0)};
+    for (int y = int(cell.y) - 4; y <= int(cell.y) + 4; y++) {
+        Reach q = in[clamp(y, 0, int(grid.y) - 1) * grid.x + cell.x];
+        o.low.rgb = min(o.low.rgb, q.low.rgb);
+        o.high.rgb = max(o.high.rgb, q.high.rgb);
+        o.low.a |= q.low.a & 5;
+        if (abs(y - int(cell.y)) <= 1 && !(q.low.a & 2)) o.low.a &= ~2;
+    }
+    out[cell.y * grid.x + cell.x] = o;
 }
 
 // Is p, a pixel off the background bg, attached to a solid core?
-static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device float4 *cores,
-                    const device uchar *shapes, bool paper) {
+static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device uchar4 *cores,
+                    const device Reach *shapes) {
     int2 size = int2(src.get_width(), src.get_height());
     int2 grid = (size + CELL - 1) / CELL, home = p / CELL;
-    if (!paper && !(shapes[home.y * grid.x + home.x] & 1)) return false;
+    Reach reach = shapes[home.y * grid.x + home.x];
+    if (!(reach.low.a & 1)) return false;
     // Blended edge pixels belong to whatever they border on.
     const int2 beside[4] = {int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2)};
     int2 from = p;
@@ -309,6 +352,7 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device float4 *c
         if (e > d) { d = e; c = q; from = p + beside[i]; }
     }
     float same = min(0.35, d * 0.5), clear = min(0.2, d * 0.5);
+    if ((any(c + same < float3(reach.low.rgb) / 255) || any(c - same > float3(reach.high.rgb) / 255))) return false;
     int tried = 0;
     // Nearest cells first: inside a shape the search ends at once.
     for (int ring = 0; ring <= 4; ring++) for (int y = -ring; y <= ring; y++)
@@ -316,14 +360,14 @@ static bool isShape(Tex src, int2 p, float3 c, float3 bg, const device float4 *c
             int2 g = home + int2(x, y);
             int2 away = g * CELL + CELL / 2 - p;
             if (any(g < 0) || any(g >= grid) || away.x * away.x + away.y * away.y > 30 * 30) continue;
-            float4 core = cores[g.y * grid.x + g.x];
-            if (core.a == 0 || (!paper && core.a < 0.75) || (core.a < 1.5 && apart(core.rgb, c) >= same)) continue;
+            uchar4 near = cores[g.y * grid.x + g.x];
+            if (near.a == 0 || (near.a == 1 && apart(float3(near.rgb) / 255, c) >= same)) continue;
             // It only counts if no background lies in between.
             bool joined = true;
             for (int i = 1; i <= 5 && joined; i++)
                 joined = apart(src.read(uint2(clamp(from + away * i / 6, int2(0), size - 1))).rgb, bg) > clear;
             if (joined) return true;
-            if (++tried == 8) return false;
+            if (++tried == 24) return false;
         }
     return false;
 }
@@ -451,8 +495,8 @@ static bool inCode(float2 at, constant Codes &codes) {
 }
 
 static float4 shadePixel(float2 at, Tex src, constant Params &u,
-                         const device float4 *tiles, const device float4 *pages, const device float4 *cores, const device float *flats,
-                         const device uchar *shapes) {
+                         const device float4 *tiles, const device float4 *pages, const device uchar4 *cores, const device float *flats,
+                         const device Reach *shapes) {
     int2 p = int2(at);
     if (p.x >= int(src.get_width()) || p.y >= int(src.get_height())) return float4(0, 0, 0, 1);
     float3 c = src.read(uint2(p)).rgb;
@@ -467,7 +511,8 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
         float3 drawn = u.chalk > 0 ? float3(sketch(src, p, u.picture, false)) : picture(c, u.picture);
         return float4(mix(drawn, c * u.background, paper), 1);
     }
-    if (shapes[cell] & 2) return float4(u.chalk > 0 ? float3(sketch(src, p, u.picture, true)) : picture(c, u.picture), 1);
+    uchar nearby = shapes[cell].low.a;
+    if (nearby & 2) return float4(u.chalk > 0 ? float3(sketch(src, p, u.picture, true)) : picture(c, u.picture), 1);
 
     // The closest of the four surrounding colours wins, so a boundary between
     // two panels doesn't read as contrast.
@@ -500,7 +545,7 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
         else if (own > 0.3) for (int i = 0; i < 8 && !letters; i++)
             if (page[i].a > 0 && apart(page[i].rgb, c) > 0.2) { bg = page[i].rgb; letters = true; }
         if (letters) d = apart(c, bg);
-    } else if (d < 0.06 && here > 0.5 && other.a > 0.25 && !isShape(src, p, c, other.rgb, cores, shapes, true)) {
+    } else if (d < 0.06 && here > 0.5 && other.a > 0.25 && !isShape(src, p, c, other.rgb, cores, shapes)) {
         // The page's own colour, but cut off from it: white lettering on a button.
         bg = other.rgb;
         letters = true;
@@ -530,7 +575,7 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     float3 plain = mix(drawn, c * u.background, here);
 
     if (empty) return float4(plain, 1);
-    if (u.border > 0 && nearEdge(src, p, c) && true)
+    if (u.border > 0 && (nearby & 4) && nearEdge(src, p, c) && true)
         for (int a = 0; a < 2; a++) if (isBorder(src, p, c, int2(1 - a, a), page, tones)) return float4(max(plain, float3(u.border)), 1);
 
     // A pale chip splits its tiles between two shades of the same page.
@@ -538,7 +583,7 @@ static float4 shadePixel(float2 at, Tex src, constant Params &u,
     if (letters) support = 1;
     if (support < 0.5 && here < 0.5 && isCaption(src, p, c)) return float4(float3(u.text), 1);
     if (support <= 0.001 || d < 0.02) return float4(plain, 1);
-    if (isShape(src, p, c, bg, cores, shapes, false)) return float4(plain, 1);
+    if (isShape(src, p, c, bg, cores, shapes)) return float4(plain, 1);
 
     float behind = mix(u.picture, u.background, under); // level of the colour under the text
     float mask = smoothstep(0.06, 0.24, d) * support;
@@ -566,9 +611,9 @@ fragment float4 shadeFragment(VOut in [[stage_in]],
                               constant Params &u [[buffer(0)]],
                               const device float4 *tiles [[buffer(1)]],
                               const device float4 *pages [[buffer(2)]],
-                              const device float4 *cores [[buffer(3)]],
+                              const device uchar4 *cores [[buffer(3)]],
                               const device float *flats [[buffer(4)]],
-                              const device uchar *shapes [[buffer(5)]],
+                              const device Reach *shapes [[buffer(5)]],
                               constant Codes &codes [[buffer(6)]]) {
     float2 at = in.position.xy;
     if (inCode(at, codes)) return float4(src.read(uint2(at)).rgb * codes.level, 1);

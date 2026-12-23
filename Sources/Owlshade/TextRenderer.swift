@@ -57,9 +57,9 @@ final class TextRenderer {
             tiles = device.makeBuffer(length: bytes, options: .storageModeShared)
             pages = device.makeBuffer(length: bytes * 2, options: .storageModeShared)
             lines = device.makeBuffer(length: width * height * 128, options: .storageModeShared)
-            cores = device.makeBuffer(length: bytes * 4, options: .storageModePrivate)
+            cores = device.makeBuffer(length: bytes, options: .storageModePrivate)
             flats = device.makeBuffer(length: bytes, options: .storageModePrivate)
-            shapes = (0..<2).compactMap { _ in device.makeBuffer(length: bytes, options: .storageModePrivate) }
+            shapes = (0..<2).compactMap { _ in device.makeBuffer(length: bytes * 2, options: .storageModePrivate) }
         }
         guard let tiles, let pages, let lines, let buffer = queue.makeCommandBuffer(),
               let e = buffer.makeComputeCommandEncoder() else { return }
@@ -70,6 +70,7 @@ final class TextRenderer {
                           threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         e.setComputePipelineState(trace)
         e.setBuffer(lines, offset: 0, index: 0)
+        e.setBuffer(tiles, offset: 0, index: 1)
         e.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
                           threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         marks.contents().storeBytes(of: 0, as: UInt32.self)
@@ -113,6 +114,7 @@ final class TextRenderer {
                 e.setComputePipelineState(spread[i])
                 e.setBuffer(input, offset: 0, index: 0)
                 e.setBuffer(shapes[i], offset: 0, index: 1)
+                e.setBuffer(flats, offset: 0, index: 2)
                 e.dispatchThreads(cells, threadsPerThreadgroup: group)
             }
             e.endEncoding()
