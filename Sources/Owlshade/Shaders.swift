@@ -106,6 +106,18 @@ kernel void analyzeTiles(texture2d<float, access::read> src [[texture(0)]],
     tiles[tile.y * grid.x + tile.x] = float4(float3(exact), float(same) / max(total, 1));
 }
 
+// The colour of every 8px cell and whether it is smooth, see Icons.swift.
+kernel void sampleCells(texture2d<float, access::read> src [[texture(0)]], device uchar4 *out [[buffer(0)]],
+                        uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
+    uint2 last = uint2(src.get_width(), src.get_height()) - 1, p = cell * CELL;
+    float3 low = float3(1), high = float3(0), sum = float3(0);
+    for (uint y = 0; y < 8; y += 2) for (uint x = 0; x < 8; x += 2) {
+        float3 c = src.read(min(p + uint2(x + ((y >> 1) & 1), y), last)).rgb;
+        low = min(low, c); high = max(high, c); sum += c;
+    }
+    out[cell.y * grid.x + cell.x] = uchar4(uchar3(rint(sum / 16 * 255)), max3(high - low) < 0.10);
+}
+
 struct VOut { float4 position [[position]]; };
 
 vertex VOut shadeVertex(uint id [[vertex_id]]) {
@@ -208,7 +220,7 @@ kernel void findCores(Tex src [[texture(0)]],
     for (int i = 0; i < 16; i++) {
         float3 q = src.read(uint2(clamp(p + ring[i], int2(0), size - 1))).rgb;
         if (apart(q, c) > 0.12) plain = false; else alike++;
-        if (min(q.r, min(q.g, q.b)) > 0.95) inside = false; // white lettering over a picture
+        if (min(q.r, min(q.g, q.b)) > 0.88) inside = false; // white lettering over a picture
         for (int k = 0; k < known; k++) if (apart(q, page[k].rgb) < 0.08) inside = false;
     }
     // So is a long strip, such as a gutter or the edge of the Dock.
@@ -314,7 +326,8 @@ kernel void findMarks(Tex src [[texture(0)]],
 
 // Marks the cells within reach of any shape (1), so text elsewhere needn't
 // search, and those well inside a photo (2), which need no closer look at all.
-// Keeps the range of the shapes' colours too, and whether borders are near (4).
+// Keeps the range of the shapes' colours too, whether borders are near (4)
+// and the cells of icons (8).
 struct Reach { uchar4 low, high; }; // rgb; low.a holds the flags
 kernel void spreadAcross(const device uchar4 *cores [[buffer(0)]], device Reach *out [[buffer(1)]],
                          const device float *flats [[buffer(2)]],
@@ -334,6 +347,7 @@ kernel void spreadAcross(const device uchar4 *cores [[buffer(0)]], device Reach 
     out[cell.y * grid.x + cell.x] = o;
 }
 kernel void spreadDown(const device Reach *in [[buffer(0)]], device Reach *out [[buffer(1)]],
+                       const device uchar *icons [[buffer(3)]],
                        uint2 cell [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
     Reach o = {uchar4(255, 255, 255, 2), uchar4(0)};
     for (int y = int(cell.y) - 4; y <= int(cell.y) + 4; y++) {
@@ -342,6 +356,12 @@ kernel void spreadDown(const device Reach *in [[buffer(0)]], device Reach *out [
         o.high.rgb = max(o.high.rgb, q.high.rgb);
         o.low.a |= q.low.a & 5;
         if (abs(y - int(cell.y)) <= 1 && !(q.low.a & 2)) o.low.a &= ~2;
+    }
+    if (icons[cell.y * grid.x + cell.x] == 1) o.low.a |= 8;
+    // Lettering on a smooth gradient, such as the menu bar, isn't inside a photo.
+    for (int y = -2; y <= 2 && (o.low.a & 2); y++) for (int x = -2; x <= 2; x++) {
+        int2 g = clamp(int2(cell) + int2(x, y), int2(0), int2(grid) - 1);
+        if (icons[g.y * grid.x + g.x] == 2) o.low.a &= ~2;
     }
     out[cell.y * grid.x + cell.x] = o;
 }
@@ -433,7 +453,8 @@ static bool isBorder(Tex src, int2 p, float3 c, int2 across,
 // Lettering laid over a photo: pure white strokes with crisp edges. Bright
 // spots in the photo itself fade out more softly.
 static bool isCaption(Tex src, int2 p, float3 c) {
-    if (min(c.r, min(c.g, c.b)) < 0.97) return false;
+    if (min(c.r, min(c.g, c.b)) < 0.88) return false; // the menu bar's white is a little grey
+    float edge = luma(c) - 0.03;
     int2 size = int2(src.get_width(), src.get_height());
     // Lettering leaves room around it; white buttons and QR codes don't.
     int white = 0;
@@ -452,7 +473,7 @@ static bool isCaption(Tex src, int2 p, float3 c) {
             for (; k <= 24; k++) {
                 int2 q = p + axes[a] * k * s;
                 if (any(q < 0) || any(q >= size)) return false;
-                if (luma(src.read(uint2(q)).rgb) < 0.95) break;
+                if (luma(src.read(uint2(q)).rgb) < edge) break;
             }
             int2 q = clamp(p + axes[a] * (k + 2) * s, int2(0), size - 1);
             crisp = k <= 24 && luma(src.read(uint2(q)).rgb) < 0.78;
@@ -492,15 +513,16 @@ static float noise(float2 p) {
 static float sketch(Tex src, int2 p, float level, bool outlined) {
     int2 last = int2(src.get_width(), src.get_height()) - 1;
     #define L(x, y) luma(src.read(uint2(clamp(p + int2(x, y), int2(0), last))).rgb)
-    float2 slope = float2(L(2, -2) + 2 * L(2, 0) + L(2, 2) - L(-2, -2) - 2 * L(-2, 0) - L(-2, 2),
-                          L(-2, 2) + 2 * L(0, 2) + L(2, 2) - L(-2, -2) - 2 * L(0, -2) - L(2, -2));
+    float2 slope = float2(L(1, -1) + 2 * L(1, 0) + L(1, 1) - L(-1, -1) - 2 * L(-1, 0) - L(-1, 1),
+                          L(-1, 1) + 2 * L(0, 1) + L(1, 1) - L(-1, -1) - 2 * L(0, -1) - L(1, -1));
     float light = L(0, 0);
     #undef L
-    float outline = outlined ? smoothstep(0.15, 0.9, length(slope)) : 0;
-    // Strokes slant like a right-handed scribble and thicken with brightness.
-    float across = float(p.x + p.y) / 7 + noise(float2(p) / 40) * 2;
-    float stroke = smoothstep(1 - light * 0.9, 1.25 - light * 0.9, 0.5 + 0.5 * sin(across * 6.2832));
-    return level * max(outline, light * (0.28 + 0.32 * stroke));
+    float outline = outlined ? smoothstep(0.25, 1.4, length(slope)) * 0.8 : 0;
+    // Rubbed-in chalk carries the tones; fine strokes on top slant like a scribble.
+    float across = float(p.x + p.y) / 4 + noise(float2(p) / 40) * 2;
+    float stroke = 0.82 + 0.18 * sin(across * 6.2832);
+    float tone = pow(light, 1.35) * stroke;
+    return level * 1.5 * max(outline, tone);
 }
 
 // Codes stay as they are, evenly dimmed, or phones couldn't read them.
@@ -528,7 +550,18 @@ static float4 shadePixel(float2 at, bool border, Tex src, constant Params &u,
         return float4(mix(drawn, c * u.background, paper), 1);
     }
     uchar nearby = shapes[cell].low.a;
-    if (nearby & 2) return float4(u.chalk > 0 ? float3(sketch(src, p, u.picture, true)) : picture(c, u.picture), 1);
+    if ((nearby & 8) && u.picture > u.background) { // the page shows round its corners
+        float4 page[8];
+        int2 base = int2(floor(at / float(TILE) - 0.5));
+        for (int i = 0; i < 4; i++) {
+            int2 g = clamp(base + int2(i & 1, i >> 1), int2(0), grid - 1);
+            page[i] = pages[(g.y * grid.x + g.x) * 2];
+            page[i + 4] = pages[(g.y * grid.x + g.x) * 2 + 1];
+        }
+        float3 drawn = u.chalk > 0 ? float3(sketch(src, p, u.picture, true)) : picture(c, u.picture);
+        return float4(mix(drawn, c * u.background, onPage(page, c)), 1);
+    }
+    if (nearby & 10) return float4(u.chalk > 0 ? float3(sketch(src, p, u.picture, true)) : picture(c, u.picture), 1);
 
     // The closest of the four surrounding colours wins, so a boundary between
     // two panels doesn't read as contrast.
@@ -590,6 +623,7 @@ static float4 shadePixel(float2 at, bool border, Tex src, constant Params &u,
 
     if (empty) return float4(plain, 1);
     if (border) return float4(max(plain, float3(u.border)), 1);
+    if (u.text <= u.background) return float4(plain, 1); // text isn't brightened
 
     // A pale chip splits its tiles between two shades of the same page.
     float support = max(smoothstep(0.40, 0.54, flat), smoothstep(0.5, 0.9, under) * smoothstep(0.26, 0.36, flat));
@@ -648,7 +682,7 @@ fragment Marked borderFragment(VOut in [[stage_in]],
     int2 size = int2(src.get_width(), src.get_height()), cells = (size + CELL - 1) / CELL, grid = (size + TILE - 1) / TILE;
     if (any(p >= size)) discard_fragment();
     int cell = (p.y / CELL) * cells.x + p.x / CELL;
-    if (!(shapes[cell].low.a & 4) || (shapes[cell].low.a & 2) || flats[cell] >= 0) discard_fragment();
+    if (!(shapes[cell].low.a & 4) || (shapes[cell].low.a & 10) || flats[cell] >= 0) discard_fragment();
     float3 c = src.read(uint2(p)).rgb;
     if (!nearEdge(src, p, c)) discard_fragment();
     float4 page[8], tones[4];
@@ -680,12 +714,15 @@ fragment Drawn shadeFragment(VOut in [[stage_in]], float marked [[color(1)]],
     if (inCode(at, codes)) return {float4(src.read(uint2(at)).rgb * codes.level, 1)};
     if (u.chalk == 0) return {shadePixel(at, marked > 0.5, src, u, tiles, pages, cores, flats, shapes)};
 
-    float3 c = shadePixel(wandered(at, src), marked > 0.5, src, u, tiles, pages, cores, flats, shapes).rgb;
+    // Photos hold still: a wobble would smear their detail.
+    int2 cell = int2(at) / CELL;
+    uchar kind = shapes[cell.y * ((int(src.get_width()) + CELL - 1) / CELL) + cell.x].low.a;
+    float3 c = shadePixel((kind & 10) ? at : wandered(at, src), marked > 0.5, src, u, tiles, pages, cores, flats, shapes).rgb;
     // Plain luma would nearly lose blue, so lean on the strongest channel too.
     float chalk = mix(luma(c), max3(c), 0.5);
     // Chalk skips over the pits in the board; the board keeps some dust.
     float grain = noise(at / 1.6) * 0.65 + noise(at / 4.5 + 13) * 0.35;
-    chalk *= mix(0.5, 1.0, smoothstep(0.22, 0.52, grain));
+    chalk *= mix((kind & 10) ? 0.8 : 0.5, 1.0, smoothstep(0.22, 0.52, grain));
     float dust = 0.022 + 0.022 * noise(at / 130) + 0.012 * noise(at / 3);
     return {float4(float3(min(1.0, chalk + dust)), 1)};
 }

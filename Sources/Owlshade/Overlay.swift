@@ -69,7 +69,7 @@ final class Overlay: NSObject, SCStreamOutput, SCStreamDelegate {
         window.backgroundColor = .clear
         window.hasShadow = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none // stay out of screenshots where macOS allows it
+        window.sharingType = .none // stay out of screenshots unless asked
         window.animationBehavior = .none
         window.level = Self.level
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]

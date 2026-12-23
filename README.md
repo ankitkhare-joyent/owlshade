@@ -2,11 +2,13 @@
 
 A macOS menu bar app that dims the screen below its minimum brightness and keeps text readable while it does.
 
-Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Owlshade tells backgrounds, pictures and text apart and gives each its own brightness: at 100% darkness a page is nearly black, its text is bright, and photos and icons stay visible.
+Ordinary dimmers darken text and background together, so the lowest usable setting is wherever text stops being legible. Owlshade tells backgrounds, pictures and text apart and gives each its own brightness: at 100% darkness the screen is nearly black, and only what you choose to brighten stands out.
 
 - **Shade:** covers every display, Space and full-screen app.
 - **Brighten text:** light text stays bright. Dark text on a light page is redrawn as light text once the page is dark enough.
-- **Borders and lines:** lights up dividers, title bars and panel edges, so windows keep their structure in the dark. 0% turns it off.
+- **Borders and lines:** lights up dividers, title bars and panel edges, so windows keep their structure in the dark. Has its own switch.
+- **Brighten pictures:** optionally keeps photos, thumbnails and icons lighter than the rest.
+- **Screenshots:** leave the shade out, unless you turn on "Show the shade in screenshots".
 - **Chalkboard:** a one-click preset that draws the whole screen in chalk on a blackboard. Your own settings return when you turn it off.
 - **Codes still scan:** QR codes, barcodes and similar are shown evenly dimmed, never inverted or drawn in chalk.
 - **Per display:** set each display's darkness separately, or 0% to leave one alone.
@@ -47,7 +49,7 @@ If the screen is ever too dark to use, press Control + Option + Command + 0. The
 
 ## How it works
 
-ScreenCaptureKit captures the screen without Owlshade's own windows, and Metal redraws it. Each frame is summarised in 16-pixel tiles. Tiles of one flat colour are joined up, and a large connected area is a background; anything smaller, such as an icon or a photo, is a picture. Within those, a finer grid marks solid spots, where a 32-pixel disc fits. Whatever is joined to a solid spot belongs to a picture or button; what isn't is text. Borders are long straight edges between flat areas. No rule depends on a particular website or app.
+ScreenCaptureKit captures the screen without Owlshade's own windows, and Metal redraws it. Each frame is summarised in 16-pixel tiles. Tiles of one flat colour are joined up, and a large connected area is a background; anything smaller, such as an icon or a photo, is a picture. Within those, a finer grid marks solid spots, where a 32-pixel disc fits. Whatever is joined to a solid spot belongs to a picture or button; what isn't is text. Icons, such as those in the Dock and the app switcher, are found as whole square objects standing on calmer surroundings, and dimmed evenly. Borders are long straight edges between flat areas. No rule depends on a particular website or app.
 
 QR codes are recognised by their corner marks in every frame. Other codes are found by Apple's detector shortly after the screen settles.
 

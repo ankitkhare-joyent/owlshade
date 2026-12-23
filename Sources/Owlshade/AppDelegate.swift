@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.followSchedule()
         }
-        if !testing, settings.enabled, settings.textBoost || settings.chalkboard, !CGPreflightScreenCaptureAccess() {
+        if !testing, settings.enabled, settings.redraws, !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
     }
@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if !settings.schedule { wasInSchedule = nil }
         if !settings.enabled, model.pausedUntil != nil { endPause() }
         let active = settings.enabled && model.pausedUntil == nil
+        watcher.ignoresScreenshots = settings.inScreenshots
         watcher.setRunning(active)
         // Diagnostics must not depend on what else is on screen.
         let clear = !testing ? watcher.needsClearScreen : forceClearScreen
@@ -84,10 +85,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         for overlay in overlays {
             let look = active ? Look(
                 darkness: settings.darkness(for: overlay.key), textBoost: settings.textBoost,
-                textLevel: settings.textLevel, borderLevel: settings.borderLevel,
+                textLevel: settings.textLevel, borderLevel: settings.borders ? settings.borderLevel : 0,
+                pictureLevel: settings.pictures ? settings.pictureLevel : 0,
                 chalkboard: settings.chalkboard, dimPointer: settings.dimPointer,
                 clearScreen: clear, panelOpen: popover.isShown || testPanelOpen) : .off
-            overlay.apply(look, textBoost: active && (settings.textBoost || settings.chalkboard))
+            overlay.apply(look, textBoost: active && settings.redraws)
+            overlay.window.sharingType = settings.inScreenshots ? .readOnly : .none
         }
         item?.button?.image = NSImage(systemSymbolName: active ? "moon.fill" : "moon",
                                      accessibilityDescription: "Owlshade")

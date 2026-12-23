@@ -83,12 +83,16 @@ struct PanelView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.accessibilityLabel("Chalkboard").located("Chalkboard").disabled(!settings.enabled)
             Divider()
-            heading("Brighten text", $settings.textBoost)
-                .disabled(!settings.enabled || settings.chalkboard)
             Group {
-                slider("Text brightness", $settings.textLevel)
-                slider("Borders and lines", $settings.borderLevel)
-            }.disabled(!settings.enabled || !settings.textBoost || settings.chalkboard)
+                heading("Brighten text", $settings.textBoost)
+                if settings.textBoost { slider("Text brightness", $settings.textLevel) }
+                Divider()
+                heading("Borders and lines", $settings.borders)
+                if settings.borders { slider("Border brightness", $settings.borderLevel) }
+                Divider()
+                heading("Brighten pictures", $settings.pictures)
+                if settings.pictures { slider("Picture brightness", $settings.pictureLevel) }
+            }.disabled(!settings.enabled || settings.chalkboard)
             notices
             Divider()
             Button {
@@ -127,7 +131,7 @@ struct PanelView: View {
             Text("Using a simpler shade while a system dialog, screenshot or the App Store is open.")
                 .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        if let status = model.status, settings.enabled, settings.textBoost || settings.chalkboard {
+        if let status = model.status, settings.enabled, settings.redraws {
             Text(status).font(.callout).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             if status == Overlay.permissionMessage {
                 HStack {
@@ -154,6 +158,7 @@ struct PanelView: View {
                 Toggle("Set each display separately", isOn: $settings.separateDisplays)
             }
             Toggle("Dim the pointer too", isOn: $settings.dimPointer).located("Dim the pointer too")
+            Toggle("Show the shade in screenshots", isOn: $settings.inScreenshots).located("Show the shade in screenshots")
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
             Toggle("Turn on and off by schedule", isOn: $settings.schedule)
             if settings.schedule {

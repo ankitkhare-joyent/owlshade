@@ -19,6 +19,8 @@ final class TextRenderer {
     private let analyze: MTLComputePipelineState, findCores: MTLComputePipelineState
     private let border: MTLRenderPipelineState
     private var borders: MTLTexture? // kept in on-chip memory only
+    private let sample: MTLComputePipelineState
+    private var cells: MTLBuffer?, icons: MTLBuffer?, iconMap = IconMap()
     private let trace: MTLComputePipelineState
     private let findMarks: MTLComputePipelineState
     private let spread: [MTLComputePipelineState]
@@ -43,6 +45,7 @@ final class TextRenderer {
         let library = try device.makeLibrary(source: shaderSource, options: nil)
         analyze = try device.makeComputePipelineState(function: library.makeFunction(name: "analyzeTiles")!)
         findCores = try device.makeComputePipelineState(function: library.makeFunction(name: "findCores")!)
+        sample = try device.makeComputePipelineState(function: library.makeFunction(name: "sampleCells")!)
         trace = try device.makeComputePipelineState(function: library.makeFunction(name: "traceLines")!)
         findMarks = try device.makeComputePipelineState(function: library.makeFunction(name: "findMarks")!)
         spread = try ["spreadAcross", "spreadDown"].map { try device.makeComputePipelineState(function: library.makeFunction(name: $0)!) }
@@ -65,11 +68,14 @@ final class TextRenderer {
             tiles = device.makeBuffer(length: bytes, options: .storageModeShared)
             pages = device.makeBuffer(length: bytes * 2, options: .storageModeShared)
             lines = device.makeBuffer(length: width * height * 128, options: .storageModeShared)
+            let count = ((source.width + 7) / 8) * ((source.height + 7) / 8)
+            cells = device.makeBuffer(length: count * 4, options: .storageModeShared)
+            icons = device.makeBuffer(length: count, options: .storageModeShared)
             cores = device.makeBuffer(length: bytes, options: .storageModePrivate)
             flats = device.makeBuffer(length: bytes, options: .storageModePrivate)
             shapes = (0..<2).compactMap { _ in device.makeBuffer(length: bytes * 2, options: .storageModePrivate) }
         }
-        guard let tiles, let pages, let lines, let buffer = queue.makeCommandBuffer(),
+        guard let tiles, let pages, let lines, let cells, let icons, let buffer = queue.makeCommandBuffer(),
               let e = buffer.makeComputeCommandEncoder() else { return }
         e.setComputePipelineState(analyze)
         e.setTexture(source, index: 0)
@@ -91,6 +97,11 @@ final class TextRenderer {
             e.dispatchThreads(MTLSize(width: source.width / Int(spacing) + 1, height: source.height / Int(spacing) + 1, depth: 1),
                               threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         }
+        let across = (source.width + 7) / 8, down = (source.height + 7) / 8
+        e.setComputePipelineState(sample)
+        e.setBuffer(cells, offset: 0, index: 0)
+        e.dispatchThreads(MTLSize(width: across, height: down, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         e.endEncoding()
         buffer.commit()
         buffer.waitUntilCompleted()
@@ -105,9 +116,17 @@ final class TextRenderer {
         codes = Array((codes + held.map(\.box)).prefix(Codes.most))
         let start = CACurrentMediaTime()
         defer { analysis = ((buffer.gpuEndTime - buffer.gpuStartTime) * 1000, (CACurrentMediaTime() - start) * 1000) }
-        pageMap.update(tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self),
-                       lines: lines.contents().assumingMemoryBound(to: SIMD8<UInt8>.self), width: width, height: height,
-                       out: pages.contents().assumingMemoryBound(to: SIMD4<Float>.self))
+        // Unrelated searches, so they can share the wait.
+        let tile = tiles.contents().assumingMemoryBound(to: SIMD4<Float>.self), line = lines.contents().assumingMemoryBound(to: SIMD8<UInt8>.self)
+        let page = pages.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        let cell = cells.contents().assumingMemoryBound(to: SIMD4<UInt8>.self), icon = icons.contents().assumingMemoryBound(to: UInt8.self)
+        DispatchQueue.concurrentPerform(iterations: 2) { turn in
+            if turn == 0 {
+                pageMap.update(tile, lines: line, width: width, height: height, out: page)
+            } else {
+                iconMap.update(cell, width: across, height: down, out: icon)
+            }
+        }
     }
 
     /// Protects codes found in the frame analysed last. False if there's nothing new.
@@ -130,7 +149,7 @@ final class TextRenderer {
 
     /// Needs `analyze` first, but not again when only the sliders moved.
     func encode(_ buffer: MTLCommandBuffer, source: MTLTexture, target: MTLTexture, params: ShadeParams) {
-        guard let tiles, let pages, let cores, let flats, shapes.count == 2, size == (source.width, source.height) else { return }
+        guard let tiles, let pages, let cores, let flats, let icons, shapes.count == 2, size == (source.width, source.height) else { return }
         if let e = buffer.makeComputeCommandEncoder() {
             e.setComputePipelineState(findCores)
             e.setTexture(source, index: 0)
@@ -146,6 +165,7 @@ final class TextRenderer {
                 e.setBuffer(input, offset: 0, index: 0)
                 e.setBuffer(shapes[i], offset: 0, index: 1)
                 e.setBuffer(flats, offset: 0, index: 2)
+                e.setBuffer(icons, offset: 0, index: 3)
                 e.dispatchThreads(cells, threadsPerThreadgroup: group)
             }
             e.endEncoding()

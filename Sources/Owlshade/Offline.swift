@@ -4,7 +4,7 @@ import Vision
 import Metal
 import QuartzCore
 
-/// Runs the real shader on still images: `--render in.png out.png [darkness text | chalk]`
+/// Runs the real shader on still images: `--render in.png out.png [darkness text pictures | chalk]`
 /// and `--self-test`. Neither touches the screen.
 enum Offline {
     struct Image {
@@ -157,13 +157,13 @@ enum Offline {
     static func render(_ args: [String]) throws {
         guard args.count >= 2, let ns = NSImage(contentsOfFile: args[0]),
               let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { throw AppError("usage: --render in.png out.png [darkness text | chalk]") }
+        else { throw AppError("usage: --render in.png out.png [darkness text pictures | chalk]") }
         let v = args.dropFirst(2).compactMap(Double.init)
         let input = Image(width: cg.width, height: cg.height) {
             $0.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
         }
         let look = Look(darkness: v.first ?? 1, textBoost: true, textLevel: v.count > 1 ? v[1] : 0.6,
-                        borderLevel: 0.2, chalkboard: args.contains("chalk"),
+                        borderLevel: 0.2, pictureLevel: v.count > 2 ? v[2] : 0, chalkboard: args.contains("chalk"),
                         dimPointer: false, clearScreen: false, panelOpen: false)
         let (out, ms) = try composite(input, look.params)
         try out.write(args[1])
@@ -185,7 +185,7 @@ enum Offline {
                 $0.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
             }
             func look(_ chalk: Bool) -> ShadeParams {
-                Look(darkness: 1, textBoost: true, textLevel: 0.6, borderLevel: 0.2, chalkboard: chalk,
+                Look(darkness: 1, textBoost: true, textLevel: 0.6, borderLevel: 0.2, pictureLevel: 0.36, chalkboard: chalk,
                      dimPointer: false, clearScreen: false, panelOpen: false).params
             }
             let p = look(false)
@@ -260,7 +260,7 @@ enum Offline {
             defer { try? FileManager.default.removeItem(atPath: plain) }
             let boxes = Codes.detect(VNImageRequestHandler(url: URL(fileURLWithPath: plain)), width: 2560, height: 1600)
             for (name, darkness, chalk) in [("40%", 0.4, false), ("80%", 0.8, false), ("100%", 1.0, false), ("chalkboard", 0.5, true)] {
-                let p = Look(darkness: darkness, textBoost: true, textLevel: 0.6, borderLevel: 0.2, chalkboard: chalk,
+                let p = Look(darkness: darkness, textBoost: true, textLevel: 0.6, borderLevel: 0.2, pictureLevel: 0.36, chalkboard: chalk,
                              dimPointer: false, clearScreen: false, panelOpen: false).params
                 let (out, _) = try composite(input, p, runs: 1, codes: boxes)
                 let file = NSTemporaryDirectory() + "owlshade-code-\(ProcessInfo.processInfo.processIdentifier).png"
@@ -310,6 +310,108 @@ enum Offline {
                                                    clearScreen: false, panelOpen: false).params)
         let g = gentle.stats(CGRect(x: 300, y: 330, width: 1400, height: 700))
         check("light shade keeps the page brighter than its text", g.mean > 0.5, g.mean)
+        // Icons on glass with something blurred behind it, below a tinted menu bar.
+        let desk = Image(width: 2560, height: 1600) { ctx in
+            ctx.translateBy(x: 0, y: 1600)
+            ctx.scaleBy(x: 1, y: -1)
+            for y in 0..<1600 {
+                let t = CGFloat(y) / 1600
+                ctx.setFillColor(red: 0.12 - 0.05 * t, green: 0.14, blue: 0.16 + 0.04 * t, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: y, width: 2560, height: 1))
+            }
+            for y in 0..<56 {
+                let t = CGFloat(y) / 56
+                ctx.setFillColor(red: 0.15 - 0.05 * t, green: 0.48 - 0.2 * t, blue: 0.7 - 0.3 * t, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: y, width: 2560, height: 1))
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            NSString(string: "Wed Dec 23  12:42 AM").draw(at: CGPoint(x: 2200, y: 12), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 26), .foregroundColor: NSColor(srgbRed: 0.92, green: 0.945, blue: 0.97, alpha: 1)])
+            NSGraphicsContext.restoreGraphicsState()
+            for y in 0..<40 { // a blurred line of text
+                ctx.setFillColor(gray: 0.15 + 0.35 * sin(.pi * CGFloat(y) / 40), alpha: 1)
+                ctx.fill(CGRect(x: 80, y: 1490 + y, width: 420, height: 1))
+            }
+            for (k, color) in [(1.0, 1.0, 1.0), (0.85, 0.45, 0.32), (0.1, 0.5, 0.95), (1, 1, 1)].enumerated() {
+                let r = CGRect(x: 100 + 136 * k, y: 1400, width: 104, height: 104)
+                ctx.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+                ctx.addPath(CGPath(roundedRect: r, cornerWidth: 24, cornerHeight: 24, transform: nil))
+                ctx.fillPath()
+                ctx.setStrokeColor(k % 3 == 0 ? CGColor(red: 0.9, green: 0.2, blue: 0.2, alpha: 1) : CGColor(gray: 1, alpha: 1))
+                ctx.setLineWidth(9)
+                for a in 0..<6 {
+                    let v = CGVector(dx: cos(Double(a) * .pi / 6) * 36, dy: sin(Double(a) * .pi / 6) * 36)
+                    ctx.move(to: CGPoint(x: r.midX - v.dx, y: r.midY - v.dy))
+                    ctx.addLine(to: CGPoint(x: r.midX + v.dx, y: r.midY + v.dy))
+                }
+                ctx.strokePath()
+            }
+            ctx.setFillColor(red: 0.95, green: 0.22, blue: 0.18, alpha: 1) // a badge
+            ctx.fillEllipse(in: CGRect(x: 574, y: 1388, width: 50, height: 50))
+        }
+        for level in [0, 0.4] {
+            let p = Look(darkness: 1, textBoost: true, textLevel: 0.6, borderLevel: 0.3, pictureLevel: level, dimPointer: false,
+                         clearScreen: false, panelOpen: false).params
+            let (out, _) = try composite(desk, p, runs: 1)
+            if let folder { try out.write("\(folder)/desk-\(level).png") }
+            for k in 0..<4 {
+                let peak = out.stats(CGRect(x: 104 + 136 * k, y: 1404, width: 96, height: 96)).peak
+                check("icon \(k) is dimmed evenly, pictures \(level)", peak <= Double(p.picture) + 0.02 && peak > Double(p.picture) * 0.5, peak)
+            }
+            let badge = out.stats(CGRect(x: 572, y: 1386, width: 54, height: 54)).peak
+            check("badge is dimmed with its icon, pictures \(level)", badge <= Double(p.picture) + 0.02, badge)
+            let date = out.stats(CGRect(x: 2200, y: 14, width: 280, height: 32)).peak
+            check("menu bar date is bright, pictures \(level)", date > 0.5, date)
+        }
+        // Tight bold lines, at every offset from the cells, are never taken for icons.
+        let titles = Image(width: 2560, height: 1600) { ctx in
+            ctx.translateBy(x: 0, y: 1600)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.setFillColor(gray: 0.06, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 2560, height: 1600))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            for k in 0..<24 { for (line, text) in ["Soft Rain Sounds for Sleeping | Sleep and", "Relaxation | Nature Sounds | Dark Screen |"].enumerated() {
+                NSString(string: text).draw(at: CGPoint(x: 100 + 800 * (k % 3) + k, y: 60 + 180 * (k / 3) + k % 8 + 44 * line), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 32, weight: .semibold), .foregroundColor: NSColor(white: 0.95, alpha: 1)])
+            } }
+            // Headlines whose letters are the size of icons.
+            for k in 0..<6 {
+                NSString(string: "NETFLIX Games").draw(at: CGPoint(x: 100 + 1200 * (k % 2) + 3 * k, y: 1080 + 170 * (k / 2)), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: CGFloat(90 + 12 * k), weight: .black), .foregroundColor: NSColor(white: 0.95, alpha: 1)])
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let (titled, _) = try composite(titles, Look(darkness: 1, textBoost: true, textLevel: 0.6, dimPointer: false,
+                                                     clearScreen: false, panelOpen: false).params, runs: 1)
+        var dimmest = 1.0
+        for k in 0..<24 { for line in 0..<2 { for part in 0..<10 {
+            dimmest = min(dimmest, titled.stats(CGRect(x: 100 + 800 * (k % 3) + k + 58 * part, y: 60 + 180 * (k / 3) + k % 8 + 44 * line,
+                                                       width: 58, height: 40)).peak)
+        } } }
+        check("tight bold titles are evenly bright", dimmest > 0.45, dimmest)
+        var weakest = 1.0
+        for k in 0..<6 { for part in 0..<10 {
+            weakest = min(weakest, titled.stats(CGRect(x: 100 + 1200 * (k % 2) + 3 * k + 54 * part, y: 1080 + 170 * (k / 2), width: 54, height: 110 + 14 * k)).peak)
+        } }
+        check("huge headlines are evenly bright", weakest > 0.45, weakest)
+        // The slider works all the way, and each kind is brightened alone.
+        func levels(_ d: Double, text: Bool, border: Double = 0, pictures: Double = 0) -> ShadeParams {
+            Look(darkness: d, textBoost: text, textLevel: 0.6, borderLevel: border, pictureLevel: pictures, dimPointer: false,
+                 clearScreen: false, panelOpen: false).params
+        }
+        for step in 0..<20 {
+            let a = levels(Double(step) / 20, text: true), b = levels(Double(step + 1) / 20, text: true)
+            check("darkness \(step * 5 + 5)% is darker than \(step * 5)% with text brightened",
+                  b.background < a.background && b.picture < a.picture, Double(a.picture - b.picture))
+        }
+        for d in [0.3, 0.6, 1] {
+            let off = levels(d, text: false), on = levels(d, text: true), all = levels(d, text: false, border: 0.5, pictures: 0.5)
+            check("brightening text leaves the rest alone at \(d)", on.background == off.background && on.picture == off.picture
+                  && off.text == off.background, Double(on.picture))
+            check("borders and pictures work without text at \(d)", all.border == 0.5 && all.picture >= 0.5 && all.text == all.background, 1)
+        }
         for (minute, start, end, want) in [(60, 1200, 420, true), (1300, 1200, 420, true), (700, 1200, 420, false),
                                            (420, 1200, 420, false), (600, 540, 1020, true), (1020, 540, 1020, false)] {
             check("schedule \(start)-\(end) at \(minute)",
@@ -344,6 +446,9 @@ enum Offline {
         let idle: [String: Any] = [kCGWindowOwnerName as String: "Screenshot",
                                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1280.0, "Height": 800.0]]
         check("idle screenshot helper is ignored", !SystemUIWatcher.dialogVisible([idle], screen: screen), 1)
+        let shot: [String: Any] = [kCGWindowOwnerName as String: "Screenshot", kCGWindowBounds as String: bounds]
+        check("the shade can stay on for screenshots", SystemUIWatcher.dialogVisible([shot], screen: screen)
+              && !SystemUIWatcher.dialogVisible([shot], screen: screen, ignoring: ["Screenshot"]), 1)
         return ok
     }
 }

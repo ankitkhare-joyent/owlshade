@@ -8,6 +8,8 @@ final class SystemUIWatcher {
     /// Main thread. True while the shade should stop using a window.
     var onChange: (Bool) -> Void = { _ in }
     private(set) var needsClearScreen = false
+    /// Set while the shade should show in screenshots.
+    var ignoresScreenshots = false
     private var timer: DispatchSourceTimer?
     private var locked = false
     private let queue = DispatchQueue(label: "owlshade.watch", qos: .utility)
@@ -43,9 +45,10 @@ final class SystemUIWatcher {
     }
 
     private func check() {
+        let ignored: Set<String> = ignoresScreenshots ? ["screencapture", "Screenshot"] : []
         queue.async { [weak self] in
             let dialog = Self.dialogVisible(CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
-                as? [[String: Any]] ?? [], screen: CGDisplayBounds(CGMainDisplayID()).size)
+                as? [[String: Any]] ?? [], screen: CGDisplayBounds(CGMainDisplayID()).size, ignoring: ignored)
             DispatchQueue.main.async {
                 guard let self else { return }
                 let store = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.AppStore"
@@ -58,14 +61,14 @@ final class SystemUIWatcher {
     }
 
     /// `windows` must be ordered front to back, as the window server lists them.
-    static func dialogVisible(_ windows: [[String: Any]], screen: CGSize) -> Bool {
+    static func dialogVisible(_ windows: [[String: Any]], screen: CGSize, ignoring: Set<String> = []) -> Bool {
         var inFront: [CGRect] = []
         for w in windows {
             guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds) else { continue }
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-            guard owners.contains(owner) else {
+            guard owners.contains(owner), !ignoring.contains(owner) else {
                 // Only ordinary windows hide a dialog; the menu bar, Dock and
                 // our own shade are on other layers and often see-through.
                 if w[kCGWindowLayer as String] as? Int ?? 0 == 0 { inFront.append(rect) }

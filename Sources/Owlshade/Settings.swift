@@ -88,6 +88,11 @@ final class Settings: ObservableObject {
     @Published var darkness: Double { didSet { save("darkness", darkness) } }
     @Published var textBoost: Bool { didSet { save("textBoost", textBoost) } }
     @Published var textLevel: Double { didSet { save("textLevel", textLevel) } }
+    @Published var borders: Bool { didSet { save("borders", borders) } }
+    @Published var pictures: Bool { didSet { save("pictures", pictures) } }
+    @Published var pictureLevel: Double { didSet { save("pictureLevel", pictureLevel) } }
+    /// Otherwise screenshots show the screen as it is without Owlshade.
+    @Published var inScreenshots: Bool { didSet { save("inScreenshots", inScreenshots) } }
     @Published var borderLevel: Double { didSet { save("borderLevel", borderLevel) } }
     @Published var chalkboard: Bool { didSet { save("chalkboard", chalkboard) } }
     @Published var dimPointer: Bool { didSet { save("dimPointer", dimPointer) } }
@@ -107,13 +112,17 @@ final class Settings: ObservableObject {
 
     init(store: UserDefaults) {
         self.store = store
-        store.register(defaults: ["enabled": true, "darkness": 0.3, "textBoost": true, "textLevel": 0.6, "borderLevel": 0.2,
+        store.register(defaults: ["enabled": true, "darkness": 0.3, "textBoost": true, "textLevel": 0.6, "borders": true, "borderLevel": 0.2, "pictureLevel": 0.5,
                                   "scheduleStart": 20 * 60, "scheduleEnd": 7 * 60])
         enabled = store.bool(forKey: "enabled")
         darkness = store.double(forKey: "darkness")
         textBoost = store.bool(forKey: "textBoost")
         textLevel = store.double(forKey: "textLevel")
         chalkboard = store.bool(forKey: "chalkboard")
+        borders = store.bool(forKey: "borders")
+        pictures = store.bool(forKey: "pictures")
+        pictureLevel = store.double(forKey: "pictureLevel")
+        inScreenshots = store.bool(forKey: "inScreenshots")
         borderLevel = store.double(forKey: "borderLevel")
         dimPointer = store.bool(forKey: "dimPointer")
         separateDisplays = store.bool(forKey: "separateDisplays")
@@ -149,6 +158,9 @@ final class Settings: ObservableObject {
 
     func resetShortcuts() { shortcuts = [:] }
 
+    /// Whether anything but the plain shade is on, which needs to see the screen.
+    var redraws: Bool { textBoost || borders || pictures || chalkboard }
+
     func darkness(for display: String) -> Double {
         separateDisplays ? displayDarkness[display] ?? darkness : darkness
     }
@@ -178,12 +190,10 @@ struct Look: Equatable {
     static let off = Look(gamma: 1, plain: 0, params: ShadeParams(background: 1, picture: 1, text: 1), showsWindow: false)
 
     /// Eased so the slider keeps fine control at the dark end. Even at 100% a
-    /// little light remains: with text boost pictures are lit separately, and
-    /// without it everything shares one level, so that floor is higher.
+    /// little light remains.
     static func light(_ darkness: Double, floor: Double) -> Double {
         floor + (1 - floor) * pow(1 - min(max(darkness, 0), 1), 1.6)
     }
-    static let backgroundFloor = 0.03
     static let plainFloor = 0.08
     /// Soft enough to read for hours, bright enough to survive the grain.
     static let chalkText = 0.68, chalkBorder = 0.4
@@ -194,11 +204,11 @@ struct Look: Equatable {
         self.gamma = gamma; self.plain = plain; self.params = params; self.showsWindow = showsWindow
     }
 
-    init(darkness: Double, textBoost: Bool, textLevel: Double, borderLevel: Double = 0, chalkboard: Bool = false,
+    init(darkness: Double, textBoost: Bool, textLevel: Double, borderLevel: Double = 0, pictureLevel: Double = 0, chalkboard: Bool = false,
          dimPointer: Bool, clearScreen: Bool, panelOpen: Bool) {
         // The preset brings its own levels and leaves the user's settings alone.
         let chalk = chalkboard
-        let textBoost = textBoost || chalk
+        let redraws = textBoost || chalk || borderLevel > 0 || pictureLevel > 0
         let textLevel = chalk ? Self.chalkText : textLevel, borderLevel = chalk ? Self.chalkBorder : borderLevel
         guard darkness > 0.001 || chalk else { self = .off; return }
         let plainLight = Self.light(darkness, floor: Self.plainFloor)
@@ -207,14 +217,16 @@ struct Look: Equatable {
             gamma = Float(max(plainLight, Self.readable))
             return
         }
-        let background = chalk ? 0 : Self.light(darkness, floor: Self.backgroundFloor)
-        let picture = max(background, 0.15, textLevel * 0.6)
-        let text = max(textLevel, background)
+        // Brightening one kind of thing leaves the rest exactly as dark as the
+        // plain shade, all the way down the slider.
+        let background = chalk ? 0 : plainLight
+        let picture = max(background, chalk ? textLevel * 0.6 : pictureLevel)
+        let text = textBoost || chalk ? max(textLevel, background) : background
         // Whatever the colour table takes away, the overlay gives back, so the
         // screen looks the same and only the pointer changes.
         var g = 1.0
         if dimPointer {
-            g = textBoost ? max(plainLight, picture, text, borderLevel) : plainLight
+            g = redraws ? max(plainLight, picture, text, borderLevel) : plainLight
             if panelOpen { g = max(g, Self.readable) }
         }
         gamma = Float(g)
